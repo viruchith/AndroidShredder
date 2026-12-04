@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6] - 2026-12-04
+
+### Added
+- **External SD Card & USB OTG Discovery**: Added `StorageVolumeMonitor`, `StorageVolumeInfo`, `StorageTarget` (`FileTarget` and `SafTarget`), and `SafHelper` (backed by `androidx.documentfile:documentfile:1.1.0`) to detect and manage internal storage, external SD cards, and USB OTG drives across Android 7.0 through Android 17.
+- **Volume Switcher & Anytime Reload**: Added `VolumeSwitcherBar` in `MainActivity` with volume free-space badges, persistent `ACTION_OPEN_DOCUMENT_TREE` external folder/drive linking, live hot-plug/unmount/remount monitoring (`StorageVolumeCallback` on API 30+ and media/USB broadcasts on API 24–29), and an anytime **Reload** button in the Top App Bar.
+- **SAF & Multi-Volume Shredding / Free Space Wipe**: Extended `ShredderEngine` and `ShredderService` to securely shred SAF document trees (`secureShredSaf`) and run Free Space Wipe on both direct volumes (`wipeFreeSpaceSafely`) and SAF trees (`wipeFreeSpaceSafelySaf`), selectable via **Target Storage Volume** in `SettingsScreen`.
+- **Multi-Volume Path Protection**: Updated `DestructiveOrchestrator` to validate and block destructive operations targeting any mounted external volume root or protected system/media subdirectory.
+- **Unit Test Coverage**: Expanded `ShredderUnitTest` with tests for multi-volume `StorageTarget`, `FileBrowserModel`, `FileSelectionLogic`, `DestructiveOrchestrator`, and `ShredderEngine.isOutOfSpaceFailure`.
+
+### Changed
+- Upgraded Android Gradle Plugin to `9.5.3` and Gradle wrapper to `9.9.3`.
+- Updated `AboutScreen` description to cover internal storage, external SD cards, and USB OTG drives.
+
+### Fixed
+- **SD Card Free Space Wipe `SyncFailedException`**: Fixed an issue where Free Space Wipe on FUSE/VFAT external SD cards failed at 99% with `SyncFailedException: sync failed` (`EIO`) upon dirty-page writeback exhaustion. Added per-buffer syncing near disk capacity, treated near-full sync errors as clean `ENOSPC` completion in `ShredderEngine.isOutOfSpaceFailure`, and guarded `secureDeleteTempFile` against `IOException` during truncate/sync cleanup.
+
 ## [1.5] - 2026-11-07
 
 ### Fixed

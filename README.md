@@ -1,6 +1,6 @@
 # Shredder - Secure File Deletion & Device Wiper for Android
 
-[![Version](https://img.shields.io/badge/Version-1.5-blue.svg)](https://github.com/viruchith/shredder/releases)
+[![Version](https://img.shields.io/badge/Version-1.6-blue.svg)](https://github.com/viruchith/shredder/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android-green.svg)](https://developer.android.com)
 [![Min SDK](https://img.shields.io/badge/Min%20SDK-24%20(Android%207.0)-blue.svg)](https://developer.android.com/studio/releases/platforms)
@@ -54,11 +54,13 @@ Unlike old magnetic platters where bits were directly overwritten on physical tr
 
 ## 🚀 Key Features
 
-*   **Configurable Multi-Pass Shredding**: Implements multiple secure, industry-standard overwrite algorithms with explicit manual `fsync` flushing.
-*   **Recursion Guards**: The counting and shredding engines track canonical paths to prevent infinite loops from circular symlinks.
+*   **External SD Card & USB OTG Support**: Automatically detects internal storage, external SD cards, and USB OTG mass-storage drives with live hot-plug/unmount/remount updates. Supports direct file access on Android 11+ (with `MANAGE_EXTERNAL_STORAGE`) and Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) folder/drive linking across Android 7.0 through Android 17.
+*   **Anytime File Browser Reload**: Refresh the active storage volume and directory listing at any time via the Top App Bar **Reload** action, automatically clearing stale state and preserving valid selections.
+*   **Configurable Multi-Pass Shredding**: Implements multiple secure, industry-standard overwrite algorithms with explicit manual `fsync` flushing across both direct files and SAF document URIs.
+*   **Recursion Guards**: The counting and shredding engines track canonical paths / document IDs to prevent infinite loops from circular symlinks.
 *   **Real-time Log Console**: Fully collapsible and memory-sanitized console in the UI. Absolute file paths are never printed to system `logcat` to avoid metadata leakage.
 *   **Foreground Service Execution**: Runs shredding operations in a Foreground Service to prevent the OS from killing the process during intensive disk operations.
-*   **Free Space Wipe Only (Settings)**: Dedicated operation that writes temporary wipe chunks only inside the app cache path, with live progress, cancel support, and cleanup guarantees.
+*   **Free Space Wipe Only (Settings)**: Dedicated operation supporting both direct volumes (Internal Storage / SD card / USB OTG) and SAF-linked external trees, with live progress, cancel support, and cleanup guarantees.
 *   **Keep-Awake Reliability**: While destructive operations run, the app keeps the screen awake in-app and holds a service-level partial WakeLock to reduce pause/throttle risk when the device idles.
 
 ---
@@ -123,20 +125,21 @@ On start, the app will request the necessary storage permissions.
 1.  Tap the **Device Admin (Shield)** icon in the top toolbar.
 2.  Follow the system prompt to activate Secure Shredder as a **Device Administrator**.
 
-### 5. Shredding Files
-1.  Navigate the directory tree using the built-in file explorer.
-2.  Select files and folders using the checkboxes.
-3.  Tap the **Trash Icon** to review total size/count, then confirm to shred.
+### 5. Shredding Files (Internal, SD Card & USB OTG)
+1.  Use the **Volume Switcher Bar** below the toolbar to switch between Internal Storage, detected SD cards / USB OTG drives, or tap **Add External Folder** (`+`) to link a drive/folder via Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`).
+2.  Navigate the directory tree using the built-in file explorer, and tap **Reload** in the toolbar anytime to refresh external or internal changes.
+3.  Select files and folders using the checkboxes.
+4.  Tap the **Trash Icon** to review total size/count, then confirm to shred.
 
 ### 6. Free Space Wipe Only
 1.  Open **Settings**.
-2.  In **Free Space Wipe**, review warnings and tap **Start Free Space Wipe**.
+2.  In **Free Space Wipe**, select the **Target Storage Volume** (Internal Storage, mounted SD card / USB OTG drive, or linked SAF volume), review warnings, and tap **Start Free Space Wipe**.
 3.  Confirm acknowledgement in the dialog and start the session.
 4.  Track progress in-app and in notification; use **Cancel Wipe** (or notification cancel action) to stop safely.
 
 Safety guarantees for this mode:
-*   Wipe artifacts are created only under the app external cache wipe directory (for example `Android/data/<package>/cache/free_space_wipe/<sessionId>/`).
-*   Cleanup never enumerates or deletes outside this wipe directory (canonical path-guarded).
+*   Direct-mode wipe artifacts are created only under the selected volume's app external cache wipe directory (for example `Android/data/<package>/cache/free_space_wipe/<sessionId>/`) or inside a dedicated `.shredder_wipe_<sessionId>` directory for SAF trees.
+*   Cleanup never enumerates or deletes outside this wipe directory (canonical path / tree-guarded).
 *   Temporary wipe files are securely cleaned (rename -> truncate to `0` -> `fd.sync()` -> delete).
 *   This mode is independent from Nuclear Option and never calls `DevicePolicyManager.wipeData()`.
 
@@ -147,7 +150,17 @@ Safety guarantees for this mode:
 *   **Android SDK**: targetSdk 36, minSdk 24
 *   **Language**: Kotlin 2.2.10
 *   **UI Framework**: Jetpack Compose
-*   **Build System**: Gradle Kotlin DSL (`.kts`)
+*   **Build System**: Gradle 9.9.3 / AGP 9.5.3 (Kotlin DSL `.kts`)
+
+---
+
+## 🆕 What's New (v1.6)
+
+*   **External SD Card & USB OTG Support**: Added `StorageVolumeMonitor`, `StorageVolumeInfo`, `StorageTarget` (`FileTarget` & `SafTarget`), and `SafHelper` to discover, browse, shred, and wipe free space across internal storage, external SD cards, and USB OTG drives on Android 7.0 through Android 17.
+*   **Multi-Volume Browser & Anytime Reload**: Added `VolumeSwitcherBar` with live capacity badges, persistent `ACTION_OPEN_DOCUMENT_TREE` folder/drive linking for Android 10 & below or restricted drives, live mount/unmount/hot-plug updates, and an anytime **Reload** action in the top toolbar.
+*   **Multi-Volume Free Space Wipe**: Updated **Settings -> Free Space Wipe** with a **Target Storage Volume** selector supporting both direct-access volumes and SAF-linked document trees.
+*   **FUSE/VFAT Free Space Wipe Reliability Fix**: Fixed `SyncFailedException` / `EIO` errors at 99% during full SD card Free Space Wipe by flushing per 1 MB buffer near disk exhaustion, handling near-full sync errors as clean `ENOSPC` completion, and hardening temp-file deletion cleanup.
+*   **Multi-Volume Root Protection**: Extended `DestructiveOrchestrator` to block bulk shredding of any attached volume's root or protected system/media folders across all drives.
 
 ---
 
