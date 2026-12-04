@@ -71,6 +71,7 @@ object ShredderEngine {
     val freeSpaceWipeStatusFlow = MutableStateFlow("")
     val freeSpaceWipeLogFlow = MutableStateFlow<List<String>>(emptyList())
     val destructiveOperationFlow = MutableStateFlow<String?>(null)
+    val deleteAfterShredFlow = MutableStateFlow(false)
 
     // AtomicLongs ensure thread-safe progress tracking across parallel shredding tasks.
     private var totalBytesToShred = AtomicLong(0L)
@@ -82,6 +83,10 @@ object ShredderEngine {
     var currentAlgorithm: ShredAlgorithm = ShredAlgorithm.Standard
         private set
 
+    // Whether individual shred runs delete files and folders after overwriting (default: false / in-place only)
+    var deleteAfterShred: Boolean = false
+        private set
+
     private var preferences: ShredderPreferences? = null
 
     private const val WIPE_BUFFER_BYTES = 1024 * 1024
@@ -89,12 +94,15 @@ object ShredderEngine {
     private const val WIPE_SYNC_INTERVAL_BYTES = 16L * 1024L * 1024L
 
     /**
-     * Initializes the ShredderEngine, loading the previously persisted algorithm selection.
+     * Initializes the ShredderEngine, loading previously persisted algorithm and deletion settings.
      */
     fun init(context: Context) {
         val prefs = ShredderPreferences.getInstance(context)
         preferences = prefs
         currentAlgorithm = prefs.getSelectedAlgorithm()
+        val deleteEnabled = prefs.isDeleteAfterShredEnabled()
+        deleteAfterShred = deleteEnabled
+        deleteAfterShredFlow.value = deleteEnabled
     }
 
     /**
@@ -106,9 +114,22 @@ object ShredderEngine {
     }
 
     /**
+     * Updates whether individual shred runs delete files/folders after overwriting and persists it.
+     */
+    fun setDeleteAfterShred(enabled: Boolean) {
+        deleteAfterShred = enabled
+        deleteAfterShredFlow.value = enabled
+        preferences?.setDeleteAfterShredEnabled(enabled)
+    }
+
+    /**
      * Entry point for a shredding session on POSIX files.
      */
-    fun shredFiles(files: List<File>, onComplete: () -> Unit) {
+    fun shredFiles(
+        files: List<File>,
+        deleteAfterShred: Boolean = this.deleteAfterShred,
+        onComplete: () -> Unit
+    ) {
         if (!tryAcquireOperation("FILE_SHRED")) {
             addConsoleLog("[Blocked] Another destructive operation is already running.")
             onComplete()
@@ -116,13 +137,14 @@ object ShredderEngine {
         }
 
         val sessionAlgorithm = currentAlgorithm
+        val modeLabel = if (deleteAfterShred) "Shred & Delete" else "Shred in place"
         val totalSize = calculateTotalSize(files)
         totalBytesToShred.set(totalSize)
         shreddedBytes.set(0L)
         progressFlow.value = 0f
         currentPassFlow.value = "Preparing..."
         addConsoleLog(
-            "[Started Session] Algorithm: ${sessionAlgorithm.name} | Total size: ${formatSize(totalSize)}"
+            "[Started Session] Algorithm: ${sessionAlgorithm.name} | Mode: $modeLabel | Total size: ${formatSize(totalSize)}"
         )
 
         if (files.isEmpty()) {
@@ -135,7 +157,7 @@ object ShredderEngine {
         files.forEach { file ->
             executor.execute {
                 try {
-                    recursiveShred(file, mutableSetOf(), sessionAlgorithm)
+                    recursiveShred(file, mutableSetOf(), sessionAlgorithm, deleteAfterShred)
                 } finally {
                     if (remaining.decrementAndGet() == 0) {
                         finishShredSession(onComplete)
@@ -148,7 +170,12 @@ object ShredderEngine {
     /**
      * Unified entry point for shredding both POSIX FileTarget and SAF SafTarget items.
      */
-    fun shredTargets(context: Context, targets: List<StorageTarget>, onComplete: () -> Unit) {
+    fun shredTargets(
+        context: Context,
+        targets: List<StorageTarget>,
+        deleteAfterShred: Boolean = this.deleteAfterShred,
+        onComplete: () -> Unit
+    ) {
         if (!tryAcquireOperation("FILE_SHRED")) {
             addConsoleLog("[Blocked] Another destructive operation is already running.")
             onComplete()
@@ -157,13 +184,14 @@ object ShredderEngine {
 
         val appContext = context.applicationContext
         val sessionAlgorithm = currentAlgorithm
+        val modeLabel = if (deleteAfterShred) "Shred & Delete" else "Shred in place"
         val totalSize = calculateTotalSizeForTargets(appContext, targets)
         totalBytesToShred.set(totalSize)
         shreddedBytes.set(0L)
         progressFlow.value = 0f
         currentPassFlow.value = "Preparing..."
         addConsoleLog(
-            "[Started Session] Algorithm: ${sessionAlgorithm.name} | Total size: ${formatSize(totalSize)}"
+            "[Started Session] Algorithm: ${sessionAlgorithm.name} | Mode: $modeLabel | Total size: ${formatSize(totalSize)}"
         )
 
         if (targets.isEmpty()) {
@@ -178,9 +206,20 @@ object ShredderEngine {
                 try {
                     when (target) {
                         is StorageTarget.FileTarget ->
-                            recursiveShred(target.file, mutableSetOf(), sessionAlgorithm)
+                            recursiveShred(
+                                target.file,
+                                mutableSetOf(),
+                                sessionAlgorithm,
+                                deleteAfterShred
+                            )
                         is StorageTarget.SafTarget ->
-                            recursiveShredSaf(appContext, target, mutableSetOf(), sessionAlgorithm)
+                            recursiveShredSaf(
+                                appContext,
+                                target,
+                                mutableSetOf(),
+                                sessionAlgorithm,
+                                deleteAfterShred
+                            )
                     }
                 } finally {
                     if (remaining.decrementAndGet() == 0) {
@@ -752,7 +791,12 @@ object ShredderEngine {
         return fileCount + safCount
     }
 
-    private fun recursiveShred(file: File, visited: MutableSet<String>, algorithm: ShredAlgorithm) {
+    private fun recursiveShred(
+        file: File,
+        visited: MutableSet<String>,
+        algorithm: ShredAlgorithm,
+        deleteAfterShred: Boolean
+    ) {
         try {
             if (!file.exists()) {
                 addConsoleLog("[Warning] Skipping non-existent file/folder: ${file.name}")
@@ -771,12 +815,12 @@ object ShredderEngine {
                     addConsoleLog("[Error] Directory unreadable or access denied: ${file.name}")
                     return
                 }
-                children.forEach { recursiveShred(it, visited, algorithm) }
-                if (!file.delete()) {
+                children.forEach { recursiveShred(it, visited, algorithm, deleteAfterShred) }
+                if (deleteAfterShred && !file.delete()) {
                     addConsoleLog("[Error] Failed to delete directory: ${file.name}")
                 }
             } else {
-                secureShred(file, algorithm)
+                secureShred(file, algorithm, deleteAfterShred)
             }
         } catch (e: Exception) {
             addConsoleLog("[Failed] Error shredding ${file.name}: ${e.message}")
@@ -787,7 +831,8 @@ object ShredderEngine {
         context: Context,
         target: StorageTarget.SafTarget,
         visited: MutableSet<String>,
-        algorithm: ShredAlgorithm
+        algorithm: ShredAlgorithm,
+        deleteAfterShred: Boolean
     ) {
         try {
             if (!visited.add(target.uri.toString())) {
@@ -798,25 +843,27 @@ object ShredderEngine {
             if (target.isDirectory) {
                 val children = SafHelper.listChildren(context, target.treeUri, target.uri)
                 children.forEach { child ->
-                    recursiveShredSaf(context, child, visited, algorithm)
+                    recursiveShredSaf(context, child, visited, algorithm, deleteAfterShred)
                 }
-                val deleted = try {
-                    DocumentsContract.deleteDocument(context.contentResolver, target.uri)
-                } catch (_: Exception) {
-                    DocumentFile.fromSingleUri(context, target.uri)?.delete() ?: false
-                }
-                if (!deleted) {
-                    addConsoleLog("[Error] Failed to delete SAF directory: ${target.name}")
+                if (deleteAfterShred) {
+                    val deleted = try {
+                        DocumentsContract.deleteDocument(context.contentResolver, target.uri)
+                    } catch (_: Exception) {
+                        DocumentFile.fromSingleUri(context, target.uri)?.delete() ?: false
+                    }
+                    if (!deleted) {
+                        addConsoleLog("[Error] Failed to delete SAF directory: ${target.name}")
+                    }
                 }
             } else {
-                secureShredSaf(context, target, algorithm)
+                secureShredSaf(context, target, algorithm, deleteAfterShred)
             }
         } catch (e: Exception) {
             addConsoleLog("[Failed] Error shredding ${target.name}: ${e.message}")
         }
     }
 
-    private fun secureShred(file: File, algorithm: ShredAlgorithm) {
+    private fun secureShred(file: File, algorithm: ShredAlgorithm, deleteAfterShred: Boolean) {
         val fileName = file.name
         val length = file.length()
         addConsoleLog("[Started] $fileName")
@@ -840,32 +887,38 @@ object ShredderEngine {
                 updateProgress(0, algorithm)
             }
 
-            val randomName = randomAlphaNumeric(16)
-            val renamedFile = File(file.parent, randomName)
-            if (file.renameTo(renamedFile)) {
-                RandomAccessFile(renamedFile, "rw").use { it.setLength(0) }
-                if (!renamedFile.delete()) {
-                    renamedFile.deleteOnExit()
+            if (deleteAfterShred) {
+                val randomName = randomAlphaNumeric(16)
+                val renamedFile = File(file.parent, randomName)
+                if (file.renameTo(renamedFile)) {
+                    RandomAccessFile(renamedFile, "rw").use { it.setLength(0) }
+                    if (!renamedFile.delete()) {
+                        renamedFile.deleteOnExit()
+                    }
+                } else {
+                    if (!file.delete()) {
+                        file.deleteOnExit()
+                    }
                 }
+                addConsoleLog("[Deleted] $fileName")
             } else {
-                if (!file.delete()) {
-                    file.deleteOnExit()
-                }
+                addConsoleLog("[Shredded in place] $fileName")
             }
-
-            addConsoleLog("[Deleted] $fileName")
         } catch (e: Exception) {
             addConsoleLog("[Failed] $fileName: ${e.message}")
             val remaining = (length * totalPasses) - (length * currentPassIndex)
             updateProgress(maxOf(0, remaining), algorithm)
-            if (!file.delete()) file.deleteOnExit()
+            if (deleteAfterShred && !file.delete()) {
+                file.deleteOnExit()
+            }
         }
     }
 
     private fun secureShredSaf(
         context: Context,
         target: StorageTarget.SafTarget,
-        algorithm: ShredAlgorithm
+        algorithm: ShredAlgorithm,
+        deleteAfterShred: Boolean
     ) {
         val resolver = context.contentResolver
         val fileName = target.name
@@ -929,53 +982,59 @@ object ShredderEngine {
                 updateProgress(0, algorithm)
             }
 
-            // Metadata Wiping via SAF rename + truncate + delete
-            var activeUri = target.uri
-            try {
-                val renamedUri = DocumentsContract.renameDocument(
-                    resolver,
-                    target.uri,
-                    randomAlphaNumeric(16)
-                )
-                if (renamedUri != null) {
-                    activeUri = renamedUri
-                }
-            } catch (_: Exception) {
-                // Some SAF providers do not support renameDocument; proceed to truncate/delete
-            }
-
-            try {
-                resolver.openFileDescriptor(activeUri, "rw")?.use { pfd ->
-                    FileOutputStream(pfd.fileDescriptor).channel.use { channel ->
-                        channel.truncate(0)
-                        channel.force(true)
-                    }
-                } ?: resolver.openFileDescriptor(activeUri, "wt")?.close()
-            } catch (_: Exception) {
+            if (deleteAfterShred) {
+                // Metadata Wiping via SAF rename + truncate + delete
+                var activeUri = target.uri
                 try {
-                    resolver.openFileDescriptor(activeUri, "wt")?.close()
+                    val renamedUri = DocumentsContract.renameDocument(
+                        resolver,
+                        target.uri,
+                        randomAlphaNumeric(16)
+                    )
+                    if (renamedUri != null) {
+                        activeUri = renamedUri
+                    }
                 } catch (_: Exception) {
+                    // Some SAF providers do not support renameDocument; proceed to truncate/delete
                 }
-            }
 
-            val deleted = try {
-                DocumentsContract.deleteDocument(resolver, activeUri)
-            } catch (_: Exception) {
-                DocumentFile.fromSingleUri(context, activeUri)?.delete() ?: false
-            }
+                try {
+                    resolver.openFileDescriptor(activeUri, "rw")?.use { pfd ->
+                        FileOutputStream(pfd.fileDescriptor).channel.use { channel ->
+                            channel.truncate(0)
+                            channel.force(true)
+                        }
+                    } ?: resolver.openFileDescriptor(activeUri, "wt")?.close()
+                } catch (_: Exception) {
+                    try {
+                        resolver.openFileDescriptor(activeUri, "wt")?.close()
+                    } catch (_: Exception) {
+                    }
+                }
 
-            if (deleted) {
-                addConsoleLog("[Deleted] $fileName")
+                val deleted = try {
+                    DocumentsContract.deleteDocument(resolver, activeUri)
+                } catch (_: Exception) {
+                    DocumentFile.fromSingleUri(context, activeUri)?.delete() ?: false
+                }
+
+                if (deleted) {
+                    addConsoleLog("[Deleted] $fileName")
+                } else {
+                    addConsoleLog("[Error] Failed to delete SAF file: $fileName")
+                }
             } else {
-                addConsoleLog("[Error] Failed to delete SAF file: $fileName")
+                addConsoleLog("[Shredded in place] $fileName")
             }
         } catch (e: Exception) {
             addConsoleLog("[Failed] $fileName: ${e.message}")
             val remaining = (length * totalPasses) - (length * currentPassIndex)
             updateProgress(maxOf(0, remaining), algorithm)
-            try {
-                DocumentsContract.deleteDocument(resolver, target.uri)
-            } catch (_: Exception) {
+            if (deleteAfterShred) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, target.uri)
+                } catch (_: Exception) {
+                }
             }
         }
     }

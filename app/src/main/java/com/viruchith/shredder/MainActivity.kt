@@ -796,13 +796,15 @@ class MainActivity : FragmentActivity() {
         onAboutClick: () -> Unit,
         onSettingsClick: () -> Unit
     ) {
+        val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
         Column {
             TopAppBar(
                 title = {
                     Column {
                         Text("Secure Shredder")
+                        val modeSuffix = if (deleteAfterShred) "Delete" else "In-place"
                         Text(
-                            text = "Algorithm: ${ShredderEngine.currentAlgorithm.name}",
+                            text = "${ShredderEngine.currentAlgorithm.name} • $modeSuffix",
                             fontSize = 12.sp,
                             color = Color(ShredderEngine.currentAlgorithm.colorHex)
                         )
@@ -916,6 +918,7 @@ class MainActivity : FragmentActivity() {
     ) {
         var showConfirmDialog by remember { mutableStateOf(false) }
         var showHighRiskWarningDialog by remember { mutableStateOf(false) }
+        val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
 
         IconButton(onClick = {
             if (DestructiveOrchestrator.hasHighRiskTargets(selectedTargets, extraVolumeRoots)) {
@@ -981,14 +984,22 @@ class MainActivity : FragmentActivity() {
 
             AlertDialog(
                 onDismissRequest = { showConfirmDialog = false },
-                title = { Text("Confirm Shredding") },
+                title = {
+                    Text(
+                        if (deleteAfterShred) "Confirm Shred & Delete" else "Confirm In-Place Shredding"
+                    )
+                },
                 text = {
                     val info = summary
                     if (info == null) {
                         Text("Calculating selected items and size...")
                     } else {
                         val confirmationText = buildAnnotatedString {
-                            append("Are you sure you want to securely shred ")
+                            if (deleteAfterShred) {
+                                append("Are you sure you want to securely shred and permanently DELETE ")
+                            } else {
+                                append("Are you sure you want to overwrite in place ")
+                            }
                             withStyle(
                                 style = SpanStyle(
                                     color = Color.Red,
@@ -997,7 +1008,11 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 append("${info.first} items")
                             }
-                            append(" (${formatSize(info.second)})? This action is IRREVERSIBLE.")
+                            if (deleteAfterShred) {
+                                append(" (${formatSize(info.second)})? This action is IRREVERSIBLE.")
+                            } else {
+                                append(" (${formatSize(info.second)})? File contents will be permanently destroyed while keeping file names and folders. This action is IRREVERSIBLE.")
+                            }
                         }
                         Text(confirmationText)
                     }
@@ -1011,6 +1026,10 @@ class MainActivity : FragmentActivity() {
                                 putParcelableArrayListExtra(
                                     ShredderService.EXTRA_TARGETS,
                                     ArrayList(selectedTargets)
+                                )
+                                putExtra(
+                                    ShredderService.EXTRA_DELETE_AFTER_SHRED,
+                                    deleteAfterShred
                                 )
                             }
                             ContextCompat.startForegroundService(context, intent)

@@ -41,6 +41,7 @@ class ShredderService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ShredderEngine.init(applicationContext)
         createNotificationChannel()
     }
 
@@ -80,11 +81,20 @@ class ShredderService : Service() {
         }
 
         val fullWipe = intent?.getBooleanExtra("fullWipe", false) ?: false
+        val deleteAfterShred = intent?.getBooleanExtra(
+            EXTRA_DELETE_AFTER_SHRED,
+            ShredderEngine.deleteAfterShred
+        ) ?: ShredderEngine.deleteAfterShred
         val mode = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_MODE)
         val sessionId = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID)
 
         // Promoting the service to Foreground immediately to satisfy OS requirements.
-        val notification = createNotification("Starting shredding session...")
+        val notificationText = when {
+            fullWipe -> "Executing full wipe..."
+            targets.isNotEmpty() && !deleteAfterShred -> "Shredding files in place..."
+            else -> "Starting shredding session..."
+        }
+        val notification = createNotification(notificationText)
         startForeground(NOTIFICATION_ID, notification)
         acquireWakeLock("active_operation")
 
@@ -189,7 +199,11 @@ class ShredderService : Service() {
                 stopSelf()
             }.start()
         } else if (targets.isNotEmpty()) {
-            ShredderEngine.shredTargets(applicationContext, targets) {
+            ShredderEngine.shredTargets(
+                context = applicationContext,
+                targets = targets,
+                deleteAfterShred = deleteAfterShred
+            ) {
                 StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
                 releaseWakeLock()
                 stopSelf()
@@ -359,5 +373,6 @@ class ShredderService : Service() {
 
     companion object {
         const val EXTRA_TARGETS = "targets"
+        const val EXTRA_DELETE_AFTER_SHRED = "delete_after_shred"
     }
 }

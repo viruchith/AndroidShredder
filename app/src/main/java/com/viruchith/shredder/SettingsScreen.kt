@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -134,6 +135,9 @@ fun SettingsScreen(
     val freeSpaceWipeState by ShredderEngine.freeSpaceWipeStateFlow.collectAsState()
     val isFreeSpaceWipeRunning = freeSpaceWipeState.status == FreeSpaceWipeStatus.WRITING ||
         freeSpaceWipeState.status == FreeSpaceWipeStatus.CLEANING_UP
+    val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
+    val activeDestructiveOp by ShredderEngine.destructiveOperationFlow.collectAsState()
+    val isFileShredRunning = activeDestructiveOp == "FILE_SHRED"
 
     Scaffold(
         topBar = {
@@ -237,6 +241,56 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "Deletion Behavior",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !isFileShredRunning) {
+                        ShredderEngine.setDeleteAfterShred(!deleteAfterShred)
+                    },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Delete files & folders after shredding",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (deleteAfterShred) {
+                                "Enabled: Individual shred runs overwrite file data, rename, truncate, and permanently delete selected files and folders."
+                            } else {
+                                "Disabled (Default): Individual shred runs overwrite file contents in place while keeping original file names, sizes, and folders intact. Full disk / Nuclear wipe still deletes everything."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = deleteAfterShred,
+                        enabled = !isFileShredRunning,
+                        onCheckedChange = { ShredderEngine.setDeleteAfterShred(it) }
+                    )
                 }
             }
 

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **In-Place Shredding by Default & Opt-In Deletion Toggle**:
+  - Added `KEY_DELETE_AFTER_SHRED` (default `false`) in `ShredderPreferences` and `deleteAfterShredFlow` / `setDeleteAfterShred()` in `ShredderEngine`, hydrated in both `MainActivity` and `ShredderService.onCreate()`.
+  - Added a **Deletion Behavior** card (`Delete files & folders after shredding` Material 3 `Switch`) in `SettingsScreen`, disabled while a `FILE_SHRED` operation is active and showing dynamic Off/On explanatory copy.
+  - Updated `MainActivity` Top App Bar subtitle to show the active mode (`Standard (3-pass) • In-place` vs `• Delete`) and updated the shred confirmation dialog dynamically (`Confirm In-Place Shredding` vs `Confirm Shred & Delete`), forwarding `EXTRA_DELETE_AFTER_SHRED` to `ShredderService`.
+  - Added 4 JVM unit tests in `ShredderUnitTest` covering default preference state, in-place shredding preservation of files/directories, opt-in deletion, and non-deletion on read-only errors (22 total passing unit tests).
+
+### Changed
+- **Individual Shred Runs Preserve Files & Directories by Default**: Updated `ShredderEngine` (`recursiveShred`, `recursiveShredSaf`, `secureShred`, `secureShredSaf`) so individual `FileTarget` and `SafTarget` runs overwrite bytes `0..length-1` across all passes and flush (`sync()` / `force(true)`) without renaming, truncating to `0`, deleting files/directories, or deleting on error fallback unless `deleteAfterShred` is enabled. Full Disk / Nuclear Wipe and Free Space Wipe temporary chunk cleanup remain unaffected.
+
 ## [1.6] - 2026-12-04
 
 ### Added

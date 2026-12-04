@@ -19,9 +19,9 @@ Shredder is engineered to mitigate specific security threats while operating und
 *   **Threat 1: Device Loss / Physical Theft**
     *   *Mitigation*: Shredder gates access app-wide. If an attacker gains physical possession of an unlocked phone, they cannot open Shredder to inspect sensitive hidden files or run destructive actions without a secondary biometric/PIN challenge.
 *   **Threat 2: Post-Deletion Forensic Recovery**
-    *   *Mitigation*: Shredder overwrites target blocks with pseudo-random and structured bit-patterns prior to unlinking. This prevents basic undelete tools and forensic software from recovering file content from free blocks.
+    *   *Mitigation*: Shredder overwrites target blocks in place with pseudo-random and structured bit-patterns (and optionally unlinks them when deletion is enabled). This prevents undelete tools and forensic software from recovering original file content.
 *   **Threat 3: Metadata / Identity Leakage**
-    *   *Mitigation*: Before deletion, files are renamed to random string identifiers and truncated to `0` bytes, erasing trace elements of the original filenames and lengths.
+    *   *Mitigation*: When **Delete files & folders after shredding** is enabled in Settings, files are renamed to random string identifiers and truncated to `0` bytes prior to deletion, erasing trace elements of original filenames and lengths. By default, Shredder performs strict in-place content overwriting while preserving filenames and folder structure.
 *   **Threat 4: Coerced Device Wipe (Emergency)**
     *   *Mitigation*: The "Nuclear Option" is available to immediately initiate a cryptographic wipe and factory reset if the device's physical security is compromised.
 
@@ -55,6 +55,7 @@ Unlike old magnetic platters where bits were directly overwritten on physical tr
 ## 🚀 Key Features
 
 *   **External SD Card & USB OTG Support**: Automatically detects internal storage, external SD cards, and USB OTG mass-storage drives with live hot-plug/unmount/remount updates. Supports direct file access on Android 11+ (with `MANAGE_EXTERNAL_STORAGE`) and Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) folder/drive linking across Android 7.0 through Android 17.
+*   **In-Place Shredding by Default (Opt-In Deletion)**: For individual file and folder runs, Shredder overwrites file contents in place across all configured passes without renaming, truncating, or deleting files and directories. Users can opt in to full rename + truncate + delete behavior via **Settings -> Deletion Behavior** (Full Disk / Nuclear Wipe and Free Space Wipe temp-chunk cleanup are unaffected).
 *   **Anytime File Browser Reload**: Refresh the active storage volume and directory listing at any time via the Top App Bar **Reload** action, automatically clearing stale state and preserving valid selections.
 *   **Configurable Multi-Pass Shredding**: Implements multiple secure, industry-standard overwrite algorithms with explicit manual `fsync` flushing across both direct files and SAF document URIs.
 *   **Recursion Guards**: The counting and shredding engines track canonical paths / document IDs to prevent infinite loops from circular symlinks.
@@ -91,9 +92,10 @@ Users can customize the secure overwrite sequence to balance performance and sec
 
 A dedicated **Settings Screen** is accessible from the top toolbar's gear button, allowing users to:
 *   **Select active algorithms**: Instantly switch between Fast, Standard, DoD, Schneier, and Gutmann algorithms.
+*   **Configure Deletion Behavior**: Toggle **Delete files & folders after shredding** (Off by default for in-place overwriting; On for rename -> truncate -> delete).
 *   **Gutmann Warning**: A prominent warning banner is displayed next to the Gutmann option to alert users of the performance penalty (⚠️ *Extremely slow — 35 passes*).
-*   **Preferences Persistency**: Selected algorithms are persisted across application restarts using the device's standard private `SharedPreferences` via the `ShredderPreferences` helper.
-*   **Dynamic Progress Feedback**: The progress label dynamically transitions from percentage to real-time `Pass X of Y (Pass Label)` info tracking based on the selected algorithm's length.
+*   **Preferences Persistency**: Selected algorithms and deletion behavior are persisted across application restarts using the device's standard private `SharedPreferences` via the `ShredderPreferences` helper.
+*   **Dynamic Progress Feedback**: The progress label dynamically transitions from percentage to real-time `Pass X of Y (Pass Label)` info tracking based on the selected algorithm's length, while the Top App Bar subtitle indicates the active algorithm and mode (`In-place` or `Delete`).
 
 ---
 
@@ -129,7 +131,7 @@ On start, the app will request the necessary storage permissions.
 1.  Use the **Volume Switcher Bar** below the toolbar to switch between Internal Storage, detected SD cards / USB OTG drives, or tap **Add External Folder** (`+`) to link a drive/folder via Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`).
 2.  Navigate the directory tree using the built-in file explorer, and tap **Reload** in the toolbar anytime to refresh external or internal changes.
 3.  Select files and folders using the checkboxes.
-4.  Tap the **Trash Icon** to review total size/count, then confirm to shred.
+4.  Tap the **Trash Icon** to review total size/count and active mode (`Confirm In-Place Shredding` by default, or `Confirm Shred & Delete` if deletion is enabled in **Settings -> Deletion Behavior**), then confirm to shred.
 
 ### 6. Free Space Wipe Only
 1.  Open **Settings**.

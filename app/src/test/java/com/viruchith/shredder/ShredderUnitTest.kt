@@ -364,4 +364,76 @@ class ShredderUnitTest {
         val enospcMsg = java.io.IOException("write failed: ENOSPC (No space left on device)")
         assertTrue(ShredderEngine.isOutOfSpaceFailure(enospcMsg, 512L * 1024L * 1024L))
     }
+
+    @Test
+    fun testDeleteAfterShred_defaultsToFalse() {
+        assertFalse(ShredderEngine.deleteAfterShred)
+        assertFalse(ShredderEngine.deleteAfterShredFlow.value)
+    }
+
+    @Test
+    fun testShredFiles_inPlaceByDefault_overwritesWithoutDeletingFilesOrDirs() {
+        val root = tempFolder.newFolder("in_place_test")
+        val sub = File(root, "sub").apply { mkdir() }
+        val originalAlpha = ByteArray(256) { 'A'.code.toByte() }
+        val originalBeta = ByteArray(512) { 'B'.code.toByte() }
+        val alpha = File(root, "alpha.txt").apply { writeBytes(originalAlpha) }
+        val beta = File(sub, "beta.bin").apply { writeBytes(originalBeta) }
+        val empty = File(root, "empty.txt").apply { writeBytes(ByteArray(0)) }
+
+        val latch = CountDownLatch(1)
+        ShredderEngine.shredFiles(listOf(alpha, sub, empty)) {
+            latch.countDown()
+        }
+        assertTrue("Timed out waiting for in-place shred", latch.await(20, TimeUnit.SECONDS))
+
+        assertTrue("File should remain in place", alpha.exists())
+        assertTrue("Subdirectory should remain in place", sub.exists() && sub.isDirectory)
+        assertTrue("Nested file should remain in place", beta.exists())
+        assertTrue("Zero-byte file should remain in place", empty.exists())
+
+        assertEquals(originalAlpha.size.toLong(), alpha.length())
+        assertEquals(originalBeta.size.toLong(), beta.length())
+        assertEquals(0L, empty.length())
+
+        assertFalse("File contents must be overwritten", originalAlpha.contentEquals(alpha.readBytes()))
+        assertFalse("Nested file contents must be overwritten", originalBeta.contentEquals(beta.readBytes()))
+    }
+
+    @Test
+    fun testShredFiles_withDeleteEnabled_deletesFilesAndDirs() {
+        val root = tempFolder.newFolder("delete_test")
+        val sub = File(root, "sub").apply { mkdir() }
+        val gamma = File(sub, "gamma.bin").apply { writeBytes(ByteArray(256) { 'G'.code.toByte() }) }
+
+        val latch = CountDownLatch(1)
+        ShredderEngine.shredFiles(listOf(sub), deleteAfterShred = true) {
+            latch.countDown()
+        }
+        assertTrue("Timed out waiting for shred & delete", latch.await(20, TimeUnit.SECONDS))
+
+        assertFalse("File should be deleted when deleteAfterShred is true", gamma.exists())
+        assertFalse("Directory should be deleted when deleteAfterShred is true", sub.exists())
+    }
+
+    @Test
+    fun testShredFiles_inPlaceFailure_doesNotDeleteReadOnlyFile() {
+        val root = tempFolder.newFolder("readonly_test")
+        val original = ByteArray(64) { 'R'.code.toByte() }
+        val readOnlyFile = File(root, "readonly.txt").apply {
+            writeBytes(original)
+            setReadOnly()
+        }
+        try {
+            val latch = CountDownLatch(1)
+            ShredderEngine.shredFiles(listOf(readOnlyFile), deleteAfterShred = false) {
+                latch.countDown()
+            }
+            assertTrue("Timed out waiting for read-only shred", latch.await(20, TimeUnit.SECONDS))
+
+            assertTrue("Read-only file must not be deleted on in-place failure", readOnlyFile.exists())
+        } finally {
+            readOnlyFile.setWritable(true)
+        }
+    }
 }
