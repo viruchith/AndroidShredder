@@ -35,7 +35,19 @@ class ShredderPreferences private constructor(context: Context) {
         }
     }
 
+    fun isDeleteAfterShredEnabled(): Boolean {
+        return prefs.getBoolean(KEY_DELETE_AFTER_SHRED, false)
+    }
+
+    fun setDeleteAfterShredEnabled(enabled: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_DELETE_AFTER_SHRED, enabled)
+        }
+    }
+
     companion object {
+        private const val KEY_DELETE_AFTER_SHRED = "delete_after_shred"
+
         @Volatile
         private var INSTANCE: ShredderPreferences? = null
 

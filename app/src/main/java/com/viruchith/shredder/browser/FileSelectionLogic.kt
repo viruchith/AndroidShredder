@@ -1,54 +1,52 @@
 package com.viruchith.shredder.browser
 
-import java.io.File
-
 /**
  * FileSelectionLogic isolates file-selection and state mutation rules
  * from Jetpack Compose UI state management.
- * Uses Set-based lookups internally for O(1) containment checks.
+ * Generic over item type so both java.io.File and StorageTarget are supported cleanly.
  */
 object FileSelectionLogic {
 
     /**
-     * Toggles a file's selection state within a list of selected files.
+     * Toggles an item's selection state within a list of selected items.
      */
-    fun toggleSelection(selectedFiles: List<File>, file: File): List<File> {
-        val selectedSet = selectedFiles.toHashSet()
-        return if (selectedSet.contains(file)) {
-            selectedFiles.filter { it != file }
+    fun <T> toggleSelection(selectedItems: List<T>, item: T): List<T> {
+        val selectedSet = selectedItems.toHashSet()
+        return if (selectedSet.contains(item)) {
+            selectedItems.filter { it != item }
         } else {
-            selectedFiles + file
+            selectedItems + item
         }
     }
 
     /**
-     * Selects all current files, adding them to the selected list if not already present.
+     * Selects all current items, adding them to the selected list if not already present.
      */
-    fun selectAll(selectedFiles: List<File>, currentFiles: List<File>): List<File> {
-        val selectedSet = selectedFiles.toHashSet()
-        val mutable = selectedFiles.toMutableList()
-        currentFiles.forEach { file ->
-            if (selectedSet.add(file)) {
-                mutable.add(file)
+    fun <T> selectAll(selectedItems: List<T>, currentItems: List<T>): List<T> {
+        val selectedSet = selectedItems.toHashSet()
+        val mutable = selectedItems.toMutableList()
+        currentItems.forEach { item ->
+            if (selectedSet.add(item)) {
+                mutable.add(item)
             }
         }
         return mutable
     }
 
     /**
-     * Deselects all files present in the current view from the selected list.
+     * Deselects all items present in the current view from the selected list.
      */
-    fun deselectAll(selectedFiles: List<File>, currentFiles: List<File>): List<File> {
-        val currentSet = currentFiles.toHashSet()
-        return selectedFiles.filter { !currentSet.contains(it) }
+    fun <T> deselectAll(selectedItems: List<T>, currentItems: List<T>): List<T> {
+        val currentSet = currentItems.toHashSet()
+        return selectedItems.filter { !currentSet.contains(it) }
     }
 
     /**
-     * Checks if all files in the current directory listing are selected.
+     * Checks if all items in the current directory listing are selected.
      */
-    fun isAllSelected(selectedFiles: List<File>, currentFiles: List<File>): Boolean {
-        if (currentFiles.isEmpty()) return false
-        val selectedSet = selectedFiles.toHashSet()
-        return currentFiles.all { selectedSet.contains(it) }
+    fun <T> isAllSelected(selectedItems: List<T>, currentItems: List<T>): Boolean {
+        if (currentItems.isEmpty()) return false
+        val selectedSet = selectedItems.toHashSet()
+        return currentItems.all { selectedSet.contains(it) }
     }
 }

@@ -8,11 +8,16 @@ import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.IntentCompat
+import com.viruchith.shredder.storage.SafHelper
+import com.viruchith.shredder.storage.StorageTarget
+import com.viruchith.shredder.storage.StorageVolumeMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,9 +28,8 @@ import java.io.File
 import java.util.Locale
 
 /**
- * ShredderService is a Foreground Service that executes file shredding operations.
- * Using a Foreground Service ensures that the Android system does not kill the process 
- * during long-running I/O intensive tasks, even if the user switches apps.
+ * ShredderService is a Foreground Service that executes file shredding operations
+ * and Free Space Wipe sessions across internal storage, SD cards, and USB OTG drives.
  */
 class ShredderService : Service() {
 
@@ -37,6 +41,7 @@ class ShredderService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ShredderEngine.init(applicationContext)
         createNotificationChannel()
     }
 
@@ -57,20 +62,44 @@ class ShredderService : Service() {
             return START_NOT_STICKY
         }
 
-        val files = intent?.getSerializableExtra("files") as? ArrayList<File>
-        val validatedFiles = files?.filter { it.exists() }?.let { ArrayList(it) }
+        val parcelableTargets = intent?.let {
+            IntentCompat.getParcelableArrayListExtra(it, EXTRA_TARGETS, StorageTarget::class.java)
+        }
+        @Suppress("DEPRECATION")
+        val legacyFiles = if (parcelableTargets.isNullOrEmpty()) {
+            (intent?.getSerializableExtra("files") as? ArrayList<*>)
+                ?.filterIsInstance<File>()
+                ?.map { StorageTarget.FileTarget(it) }
+        } else {
+            null
+        }
+        val targets = (parcelableTargets ?: legacyFiles).orEmpty().filter { target ->
+            when (target) {
+                is StorageTarget.FileTarget -> target.file.exists()
+                is StorageTarget.SafTarget -> SafHelper.exists(this, target.uri)
+            }
+        }
+
         val fullWipe = intent?.getBooleanExtra("fullWipe", false) ?: false
+        val deleteAfterShred = intent?.getBooleanExtra(
+            EXTRA_DELETE_AFTER_SHRED,
+            ShredderEngine.deleteAfterShred
+        ) ?: ShredderEngine.deleteAfterShred
         val mode = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_MODE)
         val sessionId = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID)
 
         // Promoting the service to Foreground immediately to satisfy OS requirements.
-        val notification = createNotification("Starting shredding session...")
+        val notificationText = when {
+            fullWipe -> "Executing full wipe..."
+            targets.isNotEmpty() && !deleteAfterShred -> "Shredding files in place..."
+            else -> "Starting shredding session..."
+        }
+        val notification = createNotification(notificationText)
         startForeground(NOTIFICATION_ID, notification)
         acquireWakeLock("active_operation")
 
         if (mode == FreeSpaceWipeContract.MODE_FREE_SPACE_WIPE_ONLY) {
             if (fullWipe) {
-                // Hard guard: free-space-only mode must never invoke factory reset.
                 updateNotification(createNotification("Rejected invalid request: Free Space Wipe cannot factory reset."))
                 releaseWakeLock()
                 stopSelf()
@@ -78,23 +107,23 @@ class ShredderService : Service() {
             }
 
             val wipeSessionId = sessionId ?: ShredderEngine.newSessionId()
+            val targetLabel = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_VOLUME_LABEL)
+            val targetTreeUriStr = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_TREE_URI)
+            val targetDirPath = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_DIR_PATH)
+
             startForeground(
                 NOTIFICATION_ID,
                 createFreeSpaceNotification(
-                    title = "Free Space Wipe in progress",
+                    title = targetLabel?.let { "Free Space Wipe ($it)" } ?: "Free Space Wipe in progress",
                     text = null,
                     sessionId = wipeSessionId,
                     includeCancelAction = true
                 )
             )
 
-            observeFreeSpaceProgress(wipeSessionId)
-            val wipeBaseDir = externalCacheDir
-                ?: File(
-                    Environment.getExternalStorageDirectory(),
-                    "Android/data/$packageName/cache"
-                )
-            ShredderEngine.wipeFreeSpaceSafely(wipeBaseDir, wipeSessionId) { result ->
+            observeFreeSpaceProgress(wipeSessionId, targetLabel)
+
+            val onWipeComplete: (FreeSpaceWipeResult) -> Unit = { result ->
                 freeSpaceNotificationJob?.cancel()
                 when (result) {
                     is FreeSpaceWipeResult.Completed -> {
@@ -130,31 +159,52 @@ class ShredderService : Service() {
                         )
                     }
                 }
+                StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
                 releaseWakeLock()
                 stopSelf()
+            }
+
+            if (!targetTreeUriStr.isNullOrBlank()) {
+                val treeUri = Uri.parse(targetTreeUriStr)
+                ShredderEngine.wipeFreeSpaceSafelySaf(
+                    context = applicationContext,
+                    treeUri = treeUri,
+                    sessionId = wipeSessionId,
+                    onComplete = onWipeComplete
+                )
+            } else {
+                val wipeBaseDir = if (!targetDirPath.isNullOrBlank()) {
+                    File(targetDirPath)
+                } else {
+                    externalCacheDir ?: File(
+                        Environment.getExternalStorageDirectory(),
+                        "Android/data/$packageName/cache"
+                    )
+                }
+                ShredderEngine.wipeFreeSpaceSafely(wipeBaseDir, wipeSessionId, onWipeComplete)
             }
             return START_NOT_STICKY
         }
 
         if (fullWipe) {
-            // High-risk path: Wipe entire storage and factory reset.
-            // NOTE: Biometric authentication is required BEFORE sending this intent.
-            // The dual-layered confirmation (typed "NUCLEAR WIPE" + biometric) happens
-            // in the UI layer before this service is ever started with fullWipe=true.
             Thread {
                 ShredderEngine.wipeFreeSpace(Environment.getExternalStorageDirectory())
                 val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                 try {
                     dpm.wipeData(0)
-                } catch (e: SecurityException) {
+                } catch (_: SecurityException) {
                     updateNotification(createNotification("Failed: Device Admin not enabled."))
                 }
                 releaseWakeLock()
                 stopSelf()
             }.start()
-        } else if (validatedFiles != null && validatedFiles.isNotEmpty()) {
-            // Standard path: Shred specific user-selected files.
-            ShredderEngine.shredFiles(validatedFiles) {
+        } else if (targets.isNotEmpty()) {
+            ShredderEngine.shredTargets(
+                context = applicationContext,
+                targets = targets,
+                deleteAfterShred = deleteAfterShred
+            ) {
+                StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
                 releaseWakeLock()
                 stopSelf()
             }
@@ -200,7 +250,7 @@ class ShredderService : Service() {
             val serviceChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Shredder Service Channel",
-                NotificationManager.IMPORTANCE_LOW // Low importance to avoid intrusive sounds during long tasks.
+                NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(serviceChannel)
@@ -228,7 +278,7 @@ class ShredderService : Service() {
         manager.notify(NOTIFICATION_ID, notification)
     }
 
-    private fun observeFreeSpaceProgress(sessionId: String) {
+    private fun observeFreeSpaceProgress(sessionId: String, targetLabel: String?) {
         freeSpaceNotificationJob?.cancel()
         freeSpaceNotificationJob = serviceScope.launch {
             ShredderEngine.freeSpaceWipeStateFlow.collect { state ->
@@ -237,10 +287,11 @@ class ShredderService : Service() {
                 if (state.status == FreeSpaceWipeStatus.WRITING || state.status == FreeSpaceWipeStatus.CLEANING_UP) {
                     val writtenText = formatBytes(state.writtenBytes)
                     val percent = (state.progress * 100).toInt()
+                    val suffix = targetLabel?.let { " ($it)" }.orEmpty()
                     val title = if (state.status == FreeSpaceWipeStatus.CLEANING_UP) {
-                        "Free Space Wipe cleaning up"
+                        "Free Space Wipe cleaning up$suffix"
                     } else {
-                        "Free Space Wipe in progress"
+                        "Free Space Wipe in progress$suffix"
                     }
                     updateNotification(
                         createFreeSpaceNotification(
@@ -318,5 +369,10 @@ class ShredderService : Service() {
             unitIndex++
         }
         return String.format(Locale.getDefault(), "%.2f %s", value, units[unitIndex])
+    }
+
+    companion object {
+        const val EXTRA_TARGETS = "targets"
+        const val EXTRA_DELETE_AFTER_SHRED = "delete_after_shred"
     }
 }

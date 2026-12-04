@@ -19,16 +19,16 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
 │ SecurityGating  │   │  Permission-    │    │ FileBrowserModel│    │  Destructive-    │
 │  (Auth, Biometrics) │  Orchestrator   │    │ (Sort/Filter/List) │   │  Orchestrator    │
 └─────────────────┘   └─────────────────┘    └─────────────────┘    └──────────────────┘
-         │                                             │                     │
-         ▼                                             ▼                     ▼
-┌─────────────────┐                          ┌─────────────────────────────────┐
-│ SettingsScreen  │                          │         ShredderEngine          │ (Core Disk I/O)
-│  (Algo Select)  │                          └─────────────────────────────────┘
-└─────────────────┘                                           ▲
-         │                                                    │
-         ▼                                                    │
-┌──────────────────┐                                          │
-│ShredderPreferences│ ────────────────────────────────────────┘
+         │                      │                      │                      │
+         ▼                      ▼                      ▼                      ▼
+┌─────────────────┐   ┌─────────────────┐    ┌─────────────────────────────────────────┐
+│ SettingsScreen  │   │StorageVolume-   │    │             ShredderEngine              │
+│ (Algo & Target) │   │Monitor & SafHelp│───▶│ (Direct File & SAF Tree Disk I/O)       │
+└─────────────────┘   └─────────────────┘    └─────────────────────────────────────────┘
+         │                                                      ▲
+         ▼                                                      │
+┌──────────────────┐                                            │
+│ShredderPreferences│ ──────────────────────────────────────────┘
 └──────────────────┘
 ```
 
@@ -36,42 +36,47 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
 
 ## 🗂 Major Components & Responsibilities
 
-1.  **`MainActivity`**: Orchestrates UI rendering, binds lifecycle states, and forwards user actions. Uses no inline business, sorting, or security logic.
-2.  **`SettingsScreen` (New)**:
-    *   Exposes a RadioGroup-style selection panel for available shredding algorithms.
-    *   Features detailed cards detailing the name, description, and pass count of each algorithm.
-    *   Presents a prominent warnings banner (⚠️ *Extremely slow — 35 passes*) next to Peter Gutmann's 35-pass algorithm.
-3.  **`ShredderPreferences` (New)**:
+1.  **`MainActivity`**: Orchestrates UI rendering, binds lifecycle states, and forwards user actions. Hosts `VolumeSwitcherBar`, `BrowserLocation` (`DirectDir` / `SafDir`), anytime reload (`reloadAnytime()`), dynamic TopAppBar mode indicator (`In-place` vs `Delete`), dynamic shred confirmation dialog, and volume state banners. Uses no inline business, sorting, or security logic.
+2.  **`StorageVolumeMonitor`, `StorageVolumeInfo`, `StorageTarget`, `SafHelper` (`storage/` package)**:
+    *   Discovers internal storage, SD cards, and USB OTG drives via `StorageManager`, external app dirs, and USB host status.
+    *   Listens to live mount/unmount/USB events (`StorageVolumeCallback` on API 30+ and media/USB broadcasts on API 24–29) and emits `volumesFlow` + `reloadSignalFlow`.
+    *   Abstracts targets as `Parcelable` `StorageTarget.FileTarget` (direct `File` I/O) and `StorageTarget.SafTarget` (`DocumentFile` / `ContentResolver` SAF I/O) with persistent URI permission management.
+3.  **`SettingsScreen`**:
+    *   Exposes a RadioGroup-style selection panel for available shredding algorithms with pass counts and Gutmann warning banner.
+    *   Includes a **Deletion Behavior** card with an opt-in **Delete files & folders after shredding** `Switch` (disabled during active file shredding) controlling whether individual runs delete files/folders after overwriting.
+    *   Includes a **Free Space Wipe** section with a **Target Storage Volume** selector (supporting direct-access and SAF-linked volumes), live status/progress, and a **Danger Zone** isolating Nuclear Option & Device Admin controls.
+4.  **`ShredderPreferences`**:
     *   A persistent configuration helper built with standard Android private `SharedPreferences` and core Kotlin KTX edit blocks.
-    *   Handles reading and writing selected algorithm keys and buffer settings across app lifecycle states.
-4.  **`ShredAlgorithm` & `ShredPass` (New)**:
+    *   Handles reading and writing selected algorithm keys, deletion behavior (`delete_after_shred`, default `false`), and buffer settings across app lifecycle states.
+5.  **`ShredAlgorithm` & `ShredPass`**:
     *   A type-safe `sealed class` mapping available shredding options (Fast 1-pass, Standard 3-pass, DoD 5220.22-M 7-pass, Bruce Schneier 7-pass, and Peter Gutmann 35-pass).
     *   Exposes individual passes and type-specific configurations (`RANDOM`, `ZEROS`, `ONES`, and repeating binary `PATTERN`s).
-5.  **`ShredderEngine` (Core logic)**:
-    *   Executes standard multi-pass overwriting tailored dynamically to the selected algorithm.
-    *   Exposes real-time progress (`progressFlow`) and step-by-step pass descriptors (`currentPassFlow`).
-    *   Includes circular symlink recursion protection.
-    *   Provides partitioned free-space filling until exhaustion, matching the selected algorithm's first-pass scheme.
-6.  **`ShredderService`**:
-    *   Runs as a Foreground Service to prevent OS termination during deep disk I/O.
-    *   Triggers standard list shredding, dedicated **Free Space Wipe Only** sessions, or (separately) Nuclear Option reset flow.
-    *   Free Space Wipe notifications now include live progress and a direct Cancel action.
-7.  **`SecurityGating`**:
-    *   Decoupled, testable security utility that detects active lock-screen states.
+6.  **`ShredderEngine` (Core logic)**:
+    *   Executes standard multi-pass overwriting across both direct files and SAF document URIs (`secureShredTargets`, `secureShredSaf`).
+    *   Supports in-place shredding by default (`deleteAfterShred = false`, overwriting bytes `0..length-1` and flushing without renaming, truncating, or deleting files/directories) and full rename + truncate + delete when `deleteAfterShred = true`.
+    *   Exposes real-time progress (`progressFlow`), step-by-step pass descriptors (`currentPassFlow`), and reactive deletion mode (`deleteAfterShredFlow`).
+    *   Includes circular symlink / document-ID recursion protection.
+    *   Provides partitioned free-space filling until exhaustion (`wipeFreeSpaceSafely` and `wipeFreeSpaceSafelySaf`), including near-full buffer syncing and FUSE/VFAT `SyncFailedException` `ENOSPC` handling (`isOutOfSpaceFailure`).
+7.  **`ShredderService`**:
+    *   Runs as a Foreground Service to prevent OS termination during deep disk I/O and hydrates `ShredderEngine` preferences in `onCreate()`.
+    *   Triggers standard target shredding (`StorageTarget` with `EXTRA_DELETE_AFTER_SHRED`), dedicated **Free Space Wipe Only** sessions (direct directory or SAF tree URI), or (separately) Nuclear Option reset flow.
+    *   Free Space Wipe notifications include live progress and a direct Cancel action.
+8.  **`SecurityGating`**:
+    *   Decoupled, testable security utility that detects active lock-screen states across API 24–37 (`KeyguardManager.isDeviceSecure` on API <= 29, `BiometricManager` on API 30+).
     *   Orchestrates native BiometricPrompt challenges.
-8.  **`PermissionOrchestrator`**:
-    *   Centrally handles scoped storage checks and post-notifications checks depending on API levels.
-9.  **`FileBrowserModel`**:
-    *   Pure-Kotlin business rules for directory querying, case-insensitive searches, and multi-criteria sorting (Name, Size, Date).
+9.  **`PermissionOrchestrator`**:
+    *   Centrally handles scoped storage checks (`MANAGE_EXTERNAL_STORAGE` on API 30+, legacy `READ/WRITE_EXTERNAL_STORAGE` on API <= 29) and `POST_NOTIFICATIONS` checks.
+10. **`FileBrowserModel`**:
+    *   Pure-Kotlin business rules for querying (`FileTarget` and `SafTarget`), case-insensitive searches, and multi-criteria sorting (Name, Size, Date).
     *   Ensures directories always appear first.
-10. **`FileSelectionLogic`**:
-    *   Pure-Kotlin operations for state lists (Toggling items, selecting all, deselecting all, and checking status).
-11. **`DestructiveOrchestrator`**:
-    *   Defensive filtering rules to isolate system-critical directories and protect them from bulk-shredding actions.
-12. **`Free Space Wipe` (New Session Mode)**:
+11. **`FileSelectionLogic`**:
+    *   Pure-Kotlin operations for state lists (`StorageTarget` ID-based toggling, selecting all, deselecting all, and checking status).
+12. **`DestructiveOrchestrator`**:
+    *   Defensive filtering rules to isolate system-critical directories and protect volume roots (including attached SD cards and USB OTG drives) from bulk-shredding actions.
+13. **`Free Space Wipe` (Session Mode)**:
     *   Exposed from Settings as a standalone operation independent of Nuclear Option.
-    *   Writes only to app-scoped temp artifacts under `.../Android/data/<package>/cache/free_space_wipe/<sessionId>/`.
-    *   Uses canonical-path validation before every cleanup delete to prevent out-of-scope file removal.
+    *   Writes only to app-scoped temp artifacts under `.../Android/data/<package>/cache/free_space_wipe/<sessionId>/` (or `.shredder_wipe_<sessionId>` for SAF trees).
+    *   Uses canonical-path / SAF tree validation before every cleanup delete to prevent out-of-scope file removal.
 
 ---
 
@@ -80,7 +85,7 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
 *   **Forced Strong Security Posture**: Prior versions allowed users with zero screen-lock security to access the app and run destructive actions. This fallback has been **fully blocked**. The app now detects unsecured devices and displays a full-screen lock blocker directing them to system settings.
 *   **No Path Leaks in Logcat**: Standard `logcat` is sanitized. Absolute file paths are never printed to system logs. Only local file names appear inside the collapsible, memory-limited UI console.
 *   **Dual-Layered confirmation**: Before launching biometrics for the high-risk Factory Reset, the user must explicitly type **"NUCLEAR WIPE"** into a text field. This mitigates accidental trigger risk.
-*   **Safe-Failover on Overwrites**: If a file block write fails (due to write permissions, locked blocks, or hardware failures), Shredder compensates the progress bar, reports a localized warning, and attempts file truncation and standard delete as a fallback.
+*   **Safe-Failover on Overwrites**: If a file block write fails (due to write permissions, locked blocks, or hardware failures), Shredder compensates the progress bar and reports a localized warning. When `deleteAfterShred` is enabled, it attempts file truncation and standard delete as a fallback; in default in-place mode, existing files and directories are preserved.
 *   **Strict Mode Separation**: Free Space Wipe mode is guarded from factory reset paths by design; it does not call `DevicePolicyManager.wipeData()`.
 *   **Cooperative Cancellation**: Free Space Wipe uses session-scoped cancel tokens and cleanup-on-cancel to avoid leaving partial wipe artifacts.
 
@@ -119,11 +124,21 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
     *   Configured `android:requestLegacyExternalStorage="true"` in `AndroidManifest.xml` and updated runtime permission checks to require both `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE`, enabling full directory listing on Android 10 without scoped storage blocking `File.listFiles()`.
     *   Handled Android 10 authentication through `BiometricPrompt` with `BIOMETRIC_WEAK | DEVICE_CREDENTIAL` and without unsupported `CryptoObject` bindings when strong biometrics are absent.
     *   Added lifecycle `ON_RESUME` re-checking in `MainActivity` to automatically clear the unsecured barrier and update permissions upon returning from System Settings.
+8.  **Multi-Volume External SD Card & USB OTG Support (v1.6)**:
+    *   Added `storage/` package (`StorageVolumeMonitor`, `StorageVolumeInfo`, `StorageTarget`, `SafHelper`) and `androidx.documentfile:documentfile:1.1.0` for unified direct `File` and SAF `DocumentFile` browsing, shredding, and Free Space Wipe.
+    *   Added `VolumeSwitcherBar`, persistent `ACTION_OPEN_DOCUMENT_TREE` linking, anytime TopAppBar **Reload**, and live mount/unmount/hot-plug updates in `MainActivity`.
+    *   Added multi-volume **Target Storage Volume** selection in `SettingsScreen` and multi-volume root protection in `DestructiveOrchestrator`.
+    *   Hardened `ShredderEngine` against `SyncFailedException` / `EIO` during FUSE/VFAT SD card Free Space Wipe exhaustion (`isOutOfSpaceFailure` + near-full per-buffer `sync()`) and verified on Android 10, Android 11, and Android 17 emulators.
+9.  **In-Place Shredding Default & Opt-In Deletion Toggle**:
+    *   Added `KEY_DELETE_AFTER_SHRED` (`false` by default) in `ShredderPreferences` and reactive `deleteAfterShredFlow` / `setDeleteAfterShred()` in `ShredderEngine`.
+    *   Updated `ShredderEngine` direct and SAF shredding paths (`recursiveShred`, `recursiveShredSaf`, `secureShred`, `secureShredSaf`) to perform in-place multi-pass overwrites while preserving filenames, sizes, and directories by default, and deleting only when `deleteAfterShred` is enabled (Nuclear Option and Free Space Wipe unaffected).
+    *   Added the **Deletion Behavior** card (`Delete files & folders after shredding` switch) to `SettingsScreen`, `EXTRA_DELETE_AFTER_SHRED` + `init(applicationContext)` to `ShredderService`, and dynamic `In-place` / `Delete` TopAppBar & confirmation dialog copy to `MainActivity`.
+    *   Added 4 new unit tests in `ShredderUnitTest` (22 tests passing) and verified end-to-end on Android 10 (API 29) and Android 17 (API 37) emulators.
 
 ---
 
 ## 🔮 Future Work & TODOs
 
 *   **[ ] Custom Overwrite Passes**: Allow advanced users to select custom overwrite schemes (e.g. DoD 5220.22-M 3-pass or custom pattern entries) via the Settings panel.
-*   **[ ] SD Card Partition Support**: Fully test and adapt `DestructiveOrchestrator` to scan secondary external SD cards when plugged in.
+*   **[x] SD Card & USB OTG Partition Support**: Multi-volume discovery, SAF linking, direct/SAF shredding, Free Space Wipe, anytime reload, and hot-plug handling verified on Android 10, 11, and 17.
 *   **[ ] Auto-Wipe Panic Trigger**: Add a configurable panic trigger (e.g., after X failed biometric attempts, trigger the Nuclear Option automatically).
