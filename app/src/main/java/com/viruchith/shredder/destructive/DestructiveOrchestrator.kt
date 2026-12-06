@@ -47,7 +47,7 @@ object DestructiveOrchestrator {
         "/android/media"
     )
 
-    // Well-known user data directories that warrant extra caution at any volume root
+    // Well-known user data directories on primary internal storage that warrant extra caution
     private val highRiskUserDirs = listOf(
         "/dcim",
         "/download",
@@ -58,51 +58,106 @@ object DestructiveOrchestrator {
         "/movies"
     )
 
+    enum class RiskLevel {
+        NONE,
+        OVERRIDABLE_HIGH_RISK,
+        CRITICAL_BLOCKED
+    }
+
     /**
-     * Checks if a specific file path is considered "high risk" to shred (like the root of any storage volume).
+     * Classifies a specific file path into RiskLevel.
      */
-    fun isHighRiskPath(file: File, extraVolumeRoots: Collection<File> = emptyList()): Boolean {
+    fun classifyPathRisk(
+        file: File,
+        extraVolumeRoots: Collection<File> = emptyList()
+    ): RiskLevel {
         return try {
             val canonical = file.canonicalPath.lowercase(Locale.ROOT)
-            val allRoots = buildCanonicalRoots(extraVolumeRoots)
-            isHighRiskCanonicalPath(canonical, allRoots)
+            val primaryRoot = getPrimaryRootCanonicalLower()
+            val allRoots = buildCanonicalRoots(primaryRoot, extraVolumeRoots)
+            classifyCanonicalPathRisk(canonical, allRoots, primaryRoot)
         } catch (_: Exception) {
-            true // Treat errors as high risk defensively
+            RiskLevel.CRITICAL_BLOCKED // Treat errors as critical defensively
         }
+    }
+
+    /**
+     * Checks if a specific file path is considered "high risk" to shred.
+     * When [allowOverridable] is true, primary top-level user media dirs and /Android subtrees
+     * are permitted, while OS paths and storage volume roots remain strictly blocked.
+     */
+    fun isHighRiskPath(
+        file: File,
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
+    ): Boolean {
+        val risk = classifyPathRisk(file, extraVolumeRoots)
+        return isBlockedForMode(risk, allowOverridable)
     }
 
     /**
      * Pure testable check against canonicalized lower-case paths and known volume roots.
+     * Top-level user media directories (/Download, /DCIM, etc.) are only flagged on primary storage;
+     * removable volumes (USB OTG / SD cards) only protect the volume root and /Android system paths.
      */
     internal fun isHighRiskCanonicalPath(
         canonicalLower: String,
-        knownVolumeRootsLower: Set<String>
+        knownVolumeRootsLower: Set<String>,
+        primaryRootLower: String? = getPrimaryRootCanonicalLower(),
+        allowOverridable: Boolean = false
     ): Boolean {
-        if (criticalPaths.any { canonicalLower == it }) return true
-        if (knownVolumeRootsLower.any { canonicalLower == it }) return true
-        if (protectedSuffixes.any { canonicalLower.endsWith(it) }) return true
-        if (isTopLevelUserDir(canonicalLower, knownVolumeRootsLower)) return true
-        return false
+        val risk = classifyCanonicalPathRisk(canonicalLower, knownVolumeRootsLower, primaryRootLower)
+        return isBlockedForMode(risk, allowOverridable)
     }
 
-    /**
-     * Checks if the path is a top-level user media directory on primary or any removable volume.
-     */
-    private fun isTopLevelUserDir(
+    internal fun classifyCanonicalPathRisk(
         canonicalLower: String,
-        knownVolumeRootsLower: Set<String>
-    ): Boolean {
-        return knownVolumeRootsLower.any { root ->
-            val trimmedRoot = root.trimEnd('/')
-            highRiskUserDirs.any { suffix -> canonicalLower == trimmedRoot + suffix }
+        knownVolumeRootsLower: Set<String>,
+        primaryRootLower: String? = getPrimaryRootCanonicalLower()
+    ): RiskLevel {
+        if (criticalPaths.any { canonicalLower == it }) return RiskLevel.CRITICAL_BLOCKED
+        if (knownVolumeRootsLower.any { canonicalLower == it }) return RiskLevel.CRITICAL_BLOCKED
+        if (protectedSuffixes.any { canonicalLower.endsWith(it) }) return RiskLevel.OVERRIDABLE_HIGH_RISK
+        if (primaryRootLower != null && isTopLevelUserDir(canonicalLower, primaryRootLower)) {
+            return RiskLevel.OVERRIDABLE_HIGH_RISK
+        }
+        return RiskLevel.NONE
+    }
+
+    private fun isBlockedForMode(risk: RiskLevel, allowOverridable: Boolean): Boolean {
+        return when (risk) {
+            RiskLevel.NONE -> false
+            RiskLevel.OVERRIDABLE_HIGH_RISK -> !allowOverridable
+            RiskLevel.CRITICAL_BLOCKED -> true
         }
     }
 
-    private fun buildCanonicalRoots(extraVolumeRoots: Collection<File>): Set<String> {
-        val roots = mutableSetOf<String>()
-        try {
-            roots.add(Environment.getExternalStorageDirectory().canonicalPath.lowercase(Locale.ROOT))
+    /**
+     * Checks if the path is a top-level user media directory on primary internal storage.
+     */
+    private fun isTopLevelUserDir(
+        canonicalLower: String,
+        primaryRootLower: String
+    ): Boolean {
+        val trimmedRoot = primaryRootLower.trimEnd('/')
+        return highRiskUserDirs.any { suffix -> canonicalLower == trimmedRoot + suffix }
+    }
+
+    private fun getPrimaryRootCanonicalLower(): String? {
+        return try {
+            Environment.getExternalStorageDirectory()?.canonicalPath?.lowercase(Locale.ROOT)
         } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildCanonicalRoots(
+        primaryRootLower: String?,
+        extraVolumeRoots: Collection<File>
+    ): Set<String> {
+        val roots = mutableSetOf<String>()
+        if (primaryRootLower != null) {
+            roots.add(primaryRootLower)
         }
         extraVolumeRoots.forEach { root ->
             try {
@@ -114,41 +169,70 @@ object DestructiveOrchestrator {
         return roots
     }
 
+    fun classifyTargetRisk(
+        target: StorageTarget,
+        extraVolumeRoots: Collection<File> = emptyList()
+    ): RiskLevel {
+        return when (target) {
+            is StorageTarget.FileTarget -> classifyPathRisk(target.file, extraVolumeRoots)
+            is StorageTarget.SafTarget -> classifySafTargetRisk(target)
+        }
+    }
+
     /**
      * Checks if a StorageTarget (POSIX FileTarget or SAF SafTarget) is high-risk.
      */
     fun isHighRiskTarget(
         target: StorageTarget,
-        extraVolumeRoots: Collection<File> = emptyList()
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
     ): Boolean {
-        return when (target) {
-            is StorageTarget.FileTarget -> isHighRiskPath(target.file, extraVolumeRoots)
-            is StorageTarget.SafTarget -> isHighRiskSafTarget(target)
-        }
+        val risk = classifyTargetRisk(target, extraVolumeRoots)
+        return isBlockedForMode(risk, allowOverridable)
     }
 
-    private fun isHighRiskSafTarget(target: StorageTarget.SafTarget): Boolean {
-        val docId = SafHelper.getDocumentIdOrNull(target.uri) ?: return true
+    private fun classifySafTargetRisk(target: StorageTarget.SafTarget): RiskLevel {
+        val docId = SafHelper.getDocumentIdOrNull(target.uri) ?: return RiskLevel.CRITICAL_BLOCKED
         val treeDocId = try {
             DocumentsContract.getTreeDocumentId(target.treeUri)
         } catch (_: Exception) {
             null
         }
-        // Selecting the root of the granted tree itself is always high-risk
-        if (treeDocId != null && docId == treeDocId) return true
+        val volumeUuid = SafHelper.extractVolumeUuidFromTreeUri(target.treeUri)
+        return classifySafDocIdRisk(docId, treeDocId, volumeUuid)
+    }
+
+    internal fun isHighRiskSafDocId(
+        docId: String,
+        treeDocId: String?,
+        volumeUuid: String?,
+        allowOverridable: Boolean = false
+    ): Boolean {
+        val risk = classifySafDocIdRisk(docId, treeDocId, volumeUuid)
+        return isBlockedForMode(risk, allowOverridable)
+    }
+
+    internal fun classifySafDocIdRisk(
+        docId: String,
+        treeDocId: String?,
+        volumeUuid: String?
+    ): RiskLevel {
+        // Selecting the root of the granted tree itself is always critically blocked
+        if (treeDocId != null && docId == treeDocId) return RiskLevel.CRITICAL_BLOCKED
 
         val colonIdx = docId.indexOf(':')
         val relPart = if (colonIdx >= 0) docId.substring(colonIdx + 1) else docId
         val normalizedRel = ("/" + relPart.trimStart('/')).lowercase(Locale.ROOT)
-        if (normalizedRel == "/") return true
+        if (normalizedRel == "/") return RiskLevel.CRITICAL_BLOCKED
 
         if (protectedSuffixes.any { normalizedRel == it || normalizedRel.endsWith(it) }) {
-            return true
+            return RiskLevel.OVERRIDABLE_HIGH_RISK
         }
-        if (highRiskUserDirs.any { normalizedRel == it }) {
-            return true
+        val isPrimaryVolume = volumeUuid.equals("primary", ignoreCase = true)
+        if (isPrimaryVolume && highRiskUserDirs.any { normalizedRel == it }) {
+            return RiskLevel.OVERRIDABLE_HIGH_RISK
         }
-        return false
+        return RiskLevel.NONE
     }
 
     /**
@@ -156,9 +240,10 @@ object DestructiveOrchestrator {
      */
     fun hasHighRiskPaths(
         files: List<File>,
-        extraVolumeRoots: Collection<File> = emptyList()
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
     ): Boolean {
-        return files.any { isHighRiskPath(it, extraVolumeRoots) }
+        return files.any { isHighRiskPath(it, extraVolumeRoots, allowOverridable) }
     }
 
     /**
@@ -166,9 +251,20 @@ object DestructiveOrchestrator {
      */
     fun hasHighRiskTargets(
         targets: List<StorageTarget>,
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
+    ): Boolean {
+        return targets.any { isHighRiskTarget(it, extraVolumeRoots, allowOverridable) }
+    }
+
+    /**
+     * Checks if a list of StorageTargets contains any non-overridable OS or volume root paths.
+     */
+    fun hasCriticalBlockedTargets(
+        targets: List<StorageTarget>,
         extraVolumeRoots: Collection<File> = emptyList()
     ): Boolean {
-        return targets.any { isHighRiskTarget(it, extraVolumeRoots) }
+        return targets.any { classifyTargetRisk(it, extraVolumeRoots) == RiskLevel.CRITICAL_BLOCKED }
     }
 
     /**
@@ -177,9 +273,10 @@ object DestructiveOrchestrator {
      */
     fun filterSafelyShreddable(
         files: List<File>,
-        extraVolumeRoots: Collection<File> = emptyList()
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
     ): List<File> {
-        return files.filter { !isHighRiskPath(it, extraVolumeRoots) && it.exists() }
+        return files.filter { !isHighRiskPath(it, extraVolumeRoots, allowOverridable) && it.exists() }
     }
 
     /**
@@ -188,10 +285,11 @@ object DestructiveOrchestrator {
     fun filterSafelyShreddableTargets(
         context: Context,
         targets: List<StorageTarget>,
-        extraVolumeRoots: Collection<File> = emptyList()
+        extraVolumeRoots: Collection<File> = emptyList(),
+        allowOverridable: Boolean = false
     ): List<StorageTarget> {
         return targets.filter { target ->
-            if (isHighRiskTarget(target, extraVolumeRoots)) return@filter false
+            if (isHighRiskTarget(target, extraVolumeRoots, allowOverridable)) return@filter false
             when (target) {
                 is StorageTarget.FileTarget -> target.file.exists()
                 is StorageTarget.SafTarget -> SafHelper.exists(context, target.uri)

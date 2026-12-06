@@ -163,6 +163,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ShredderEngine.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             ShredderTheme {
@@ -796,6 +797,7 @@ class MainActivity : FragmentActivity() {
         onAboutClick: () -> Unit,
         onSettingsClick: () -> Unit
     ) {
+        val currentAlgorithm by ShredderEngine.currentAlgorithmFlow.collectAsState()
         val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
         Column {
             TopAppBar(
@@ -804,9 +806,9 @@ class MainActivity : FragmentActivity() {
                         Text("Secure Shredder")
                         val modeSuffix = if (deleteAfterShred) "Delete" else "In-place"
                         Text(
-                            text = "${ShredderEngine.currentAlgorithm.name} • $modeSuffix",
+                            text = "${currentAlgorithm.name} • $modeSuffix",
                             fontSize = 12.sp,
-                            color = Color(ShredderEngine.currentAlgorithm.colorHex)
+                            color = Color(currentAlgorithm.colorHex)
                         )
                     }
                 },
@@ -918,10 +920,18 @@ class MainActivity : FragmentActivity() {
     ) {
         var showConfirmDialog by remember { mutableStateOf(false) }
         var showHighRiskWarningDialog by remember { mutableStateOf(false) }
+        var overrideHighRiskInDialog by remember { mutableStateOf(false) }
         val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
+        val allowHighRiskOverride by ShredderEngine.allowHighRiskOverrideFlow.collectAsState()
 
         IconButton(onClick = {
-            if (DestructiveOrchestrator.hasHighRiskTargets(selectedTargets, extraVolumeRoots)) {
+            if (DestructiveOrchestrator.hasHighRiskTargets(
+                    selectedTargets,
+                    extraVolumeRoots,
+                    allowOverridable = allowHighRiskOverride
+                )
+            ) {
+                overrideHighRiskInDialog = false
                 showHighRiskWarningDialog = true
             } else {
                 showConfirmDialog = true
@@ -931,39 +941,110 @@ class MainActivity : FragmentActivity() {
         }
 
         if (showHighRiskWarningDialog) {
+            val snapshot = remember(showHighRiskWarningDialog) { selectedTargets.toList() }
+            val hasCriticalBlocked = remember(snapshot) {
+                DestructiveOrchestrator.hasCriticalBlockedTargets(snapshot, extraVolumeRoots)
+            }
+            val flaggedNames = remember(snapshot) {
+                snapshot.filter {
+                    DestructiveOrchestrator.isHighRiskTarget(
+                        it,
+                        extraVolumeRoots,
+                        allowOverridable = false
+                    )
+                }.map {
+                    when (it) {
+                        is StorageTarget.FileTarget -> it.file.name.ifBlank { it.file.absolutePath }
+                        is StorageTarget.SafTarget -> it.name
+                    }
+                }
+            }
+
             AlertDialog(
-                onDismissRequest = { showHighRiskWarningDialog = false },
+                onDismissRequest = {
+                    showHighRiskWarningDialog = false
+                    overrideHighRiskInDialog = false
+                },
                 title = { Text("High-Risk Paths Selected") },
                 text = {
-                    Text(
-                        "The current selection includes system-critical directories, top-level media folders, or the root folder of a storage volume.\n\nTo safeguard your device against accidental OS bricking or severe storage corruption, Secure Shredder automatically filters out these locations from standard shredding."
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "The current selection includes system-critical directories, top-level primary media folders, or the root folder of a storage volume."
+                        )
+                        if (flaggedNames.isNotEmpty()) {
+                            Text(
+                                text = "Flagged: ${flaggedNames.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (hasCriticalBlocked) {
+                            Text(
+                                text = "Selection includes OS-critical directories or a storage volume root, which cannot be overridden and will be filtered out.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { overrideHighRiskInDialog = !overrideHighRiskInDialog },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = overrideHighRiskInDialog,
+                                    onCheckedChange = { overrideHighRiskInDialog = it }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Override protection and shred these high-risk paths anyway",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        showHighRiskWarningDialog = false
-                        val safeTargets = DestructiveOrchestrator.filterSafelyShreddableTargets(
-                            context,
-                            selectedTargets,
-                            extraVolumeRoots
-                        )
-                        selectedTargets.clear()
-                        selectedTargets.addAll(safeTargets)
-                        if (selectedTargets.isNotEmpty()) {
+                    if (!hasCriticalBlocked && overrideHighRiskInDialog) {
+                        TextButton(onClick = {
+                            showHighRiskWarningDialog = false
+                            overrideHighRiskInDialog = false
                             showConfirmDialog = true
-                        } else {
-                            Toast.makeText(
-                                context,
-                                "No safely shreddable files remaining.",
-                                Toast.LENGTH_LONG
-                            ).show()
+                        }) {
+                            Text("OVERRIDE & PROCEED", color = Color.Red)
                         }
-                    }) {
-                        Text("FILTER & PROCEED", color = Color.Red)
+                    } else {
+                        TextButton(onClick = {
+                            showHighRiskWarningDialog = false
+                            overrideHighRiskInDialog = false
+                            val safeTargets = DestructiveOrchestrator.filterSafelyShreddableTargets(
+                                context,
+                                selectedTargets,
+                                extraVolumeRoots,
+                                allowOverridable = allowHighRiskOverride
+                            )
+                            selectedTargets.clear()
+                            selectedTargets.addAll(safeTargets)
+                            if (selectedTargets.isNotEmpty()) {
+                                showConfirmDialog = true
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "No safely shreddable files remaining.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }) {
+                            Text("FILTER & PROCEED", color = Color.Red)
+                        }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showHighRiskWarningDialog = false }) {
+                    TextButton(onClick = {
+                        showHighRiskWarningDialog = false
+                        overrideHighRiskInDialog = false
+                    }) {
                         Text("CANCEL")
                     }
                 }
@@ -1496,9 +1577,9 @@ class MainActivity : FragmentActivity() {
         val context = LocalContext.current
         val appVersion = remember(context) {
             try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6"
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1"
             } catch (_: Exception) {
-                "1.6"
+                "1.6.1"
             }
         }
         val scrollState = rememberScrollState()

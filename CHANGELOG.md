@@ -5,17 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.1] - 2026-12-06
 
 ### Added
 - **In-Place Shredding by Default & Opt-In Deletion Toggle**:
   - Added `KEY_DELETE_AFTER_SHRED` (default `false`) in `ShredderPreferences` and `deleteAfterShredFlow` / `setDeleteAfterShred()` in `ShredderEngine`, hydrated in both `MainActivity` and `ShredderService.onCreate()`.
   - Added a **Deletion Behavior** card (`Delete files & folders after shredding` Material 3 `Switch`) in `SettingsScreen`, disabled while a `FILE_SHRED` operation is active and showing dynamic Off/On explanatory copy.
   - Updated `MainActivity` Top App Bar subtitle to show the active mode (`Standard (3-pass) • In-place` vs `• Delete`) and updated the shred confirmation dialog dynamically (`Confirm In-Place Shredding` vs `Confirm Shred & Delete`), forwarding `EXTRA_DELETE_AFTER_SHRED` to `ShredderService`.
-  - Added 4 JVM unit tests in `ShredderUnitTest` covering default preference state, in-place shredding preservation of files/directories, opt-in deletion, and non-deletion on read-only errors (22 total passing unit tests).
+- **High-Risk Path Override Controls**:
+  - Added `DestructiveOrchestrator.RiskLevel` (`NONE`, `OVERRIDABLE_HIGH_RISK`, `CRITICAL_BLOCKED`), `classifyPathRisk()`, `classifyTargetRisk()`, `hasCriticalBlockedTargets()`, and `allowOverridable` filtering.
+  - Updated `MainActivity` high-risk warning dialog to list flagged path names and offer a per-action override checkbox (`OVERRIDE & PROCEED`) when no `CRITICAL_BLOCKED` OS or volume-root path is selected.
+  - Added **Override high-risk path protection** toggle (`KEY_ALLOW_HIGH_RISK_OVERRIDE`, default `false`) in `SettingsScreen` and `allowHighRiskOverrideFlow` in `ShredderEngine` to let primary top-level media folders (`Download`, `DCIM`, `Pictures`, etc.) and `/Android` subtrees proceed straight to shred confirmation while keeping OS paths and volume roots strictly blocked.
+- **Unit Test Coverage**: Expanded `ShredderUnitTest` (25 total passing JVM unit tests) covering in-place shredding defaults, opt-in deletion, external vs. primary `Download` classification, and overridable vs. critical path protection.
 
 ### Changed
 - **Individual Shred Runs Preserve Files & Directories by Default**: Updated `ShredderEngine` (`recursiveShred`, `recursiveShredSaf`, `secureShred`, `secureShredSaf`) so individual `FileTarget` and `SafTarget` runs overwrite bytes `0..length-1` across all passes and flush (`sync()` / `force(true)`) without renaming, truncating to `0`, deleting files/directories, or deleting on error fallback unless `deleteAfterShred` is enabled. Full Disk / Nuclear Wipe and Free Space Wipe temporary chunk cleanup remain unaffected.
+- Bumped `versionCode` to `8`, `versionName` to `1.6.1`, and `AboutScreen` fallback version to `1.6.1`.
+
+### Fixed
+- **External Storage Folder High-Risk False Positives ([#14](https://github.com/viruchith/AndroidShredder/issues/14))**: Scoped `highRiskUserDirs` (`/dcim`, `/download`, `/pictures`, `/documents`, `/music`, `/movies`) in `DestructiveOrchestrator` to primary internal storage only (`isTopLevelUserDir` and `isPrimaryVolume` for SAF trees), allowing top-level user directories on USB OTG drives and external SD cards to be shredded while keeping volume roots and `/Android/*` system paths protected.
+- **Settings & Deletion Toggle Persistence ([#15](https://github.com/viruchith/AndroidShredder/issues/15))**: Made `ShredderEngine.init()` idempotent (`initLock`) and invoked it in `MainActivity.onCreate()`, exposed reactive `currentAlgorithmFlow` in `ShredderEngine`, bound `SettingsScreen` algorithm selection to `currentAlgorithmFlow`, and switched `ShredderPreferences` writes to synchronous `prefs.edit(commit = true)` so algorithm selection, deletion mode, and high-risk override settings persist reliably across runs and cold restarts.
 
 ## [1.6] - 2026-12-04
 

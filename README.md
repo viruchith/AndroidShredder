@@ -1,6 +1,6 @@
 # Shredder — Secure File Shredder & Free Space Wiper for Android
 
-[![Version](https://img.shields.io/badge/Version-1.6-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
+[![Version](https://img.shields.io/badge/Version-1.6.1-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%E2%80%9317%20(API%2024%E2%80%9337)-green.svg)](https://developer.android.com)
 [![Kotlin & Jetpack Compose](https://img.shields.io/badge/Built%20with-Kotlin%20%26%20Jetpack%20Compose-blueviolet.svg)](https://developer.android.com/jetpack/compose)
@@ -15,7 +15,7 @@
 - **In-Place Shredding by Default (Opt-In Deletion)**: Individual file and folder runs overwrite data in place across all passes and flush via `fsync` while keeping filenames, byte sizes, and directory structure intact. Enable **Delete files & folders after shredding** in Settings to rename, truncate to `0` bytes, and permanently unlink targets.
 - **Free Space Wiper**: Fills unallocated storage on Internal Storage, SD cards, USB OTG drives, or SAF-linked folders with temporary wipe chunks until disk exhaustion (`ENOSPC`), reducing forensic recovery of previously deleted files on flash storage.
 - **Anytime Browser Reload**: Refresh the active storage volume and directory tree from the Top App Bar at any time while preserving valid selections.
-- **Hardened Security Posture**: Blocks app access entirely on devices without a configured screen lock, guards system and volume roots via `DestructiveOrchestrator`, and isolates a dual-confirmed **Nuclear Option** (factory reset) inside Settings.
+- **Hardened Security Posture**: Blocks app access entirely on devices without a configured screen lock, protects OS paths and attached volume roots via `DestructiveOrchestrator` (with optional override for primary top-level media folders), and isolates a dual-confirmed **Nuclear Option** (factory reset) inside Settings.
 - **Reliable Background Execution**: Runs in an Android Foreground Service with `PARTIAL_WAKE_LOCK`, in-app `FLAG_KEEP_SCREEN_ON`, circular symlink/document-ID recursion guards, and a collapsible UI console that never leaks file paths to `logcat`.
 
 ---
@@ -40,7 +40,7 @@ The active algorithm and deletion mode (`In-place` or `Delete`) persist via `Sha
 - **Unauthorized Physical Access**: App launch requires biometric or device PIN/pattern/password authentication. Devices without a screen lock are blocked until lock-screen security is enabled.
 - **Forensic File Recovery**: Multi-pass random and bit-pattern overwrites with explicit `fsync` flushing destroy original file contents before unlinking.
 - **Metadata Leakage**: When deletion is enabled in Settings, files are renamed to random strings and truncated to `0` bytes prior to removal. System `logcat` never receives file paths.
-- **Accidental Destruction**: `DestructiveOrchestrator` blocks shredding of `/`, `/system`, `/sdcard`, `/Android/data`, `/Android/obb`, top-level media folders, and attached volume roots.
+- **Accidental Destruction**: `DestructiveOrchestrator` unconditionally blocks OS directories and storage volume roots (internal, SD card, USB OTG), and warns on primary top-level media folders and `/Android` subtrees with an optional per-dialog or Settings override (**Override high-risk path protection**). User folders on external SD cards and USB OTG drives (such as external `Download` folders) remain directly shreddable.
 - **Coerced Compromise (Nuclear Option)**: Triggering a full factory reset (`DevicePolicyManager.wipeData(0)`) is isolated in **Settings → Danger Zone**, requires typing **`NUCLEAR WIPE`**, and requires fresh biometric/credential confirmation.
 
 ### Modern Flash Storage (eMMC / UFS / SSD) Considerations
@@ -58,7 +58,7 @@ Because flash controllers use **Flash Translation Layers (FTL)**, **wear levelin
    - Switch between Internal Storage, mounted SD cards, and USB OTG drives in the **Volume Switcher Bar**, or tap **Add USB / Folder** to link an external directory via Android's document picker.
    - Check the files/folders to sanitize, tap the **Trash** icon, verify the mode (**Confirm In-Place Shredding** or **Confirm Shred & Delete**), and confirm.
 4. **Customize Settings** *(Gear icon)*:
-   - Choose an overwrite algorithm and toggle **Delete files & folders after shredding** (`Off` by default).
+   - Choose an overwrite algorithm, toggle **Delete files & folders after shredding** (`Off` by default), and optionally enable **Override high-risk path protection** (`Off` by default).
    - Run **Free Space Wipe** against any selected direct volume or SAF-linked folder (writes only inside app-scoped `free_space_wipe/<sessionId>/` or `.shredder_wipe_<sessionId>`, supports mid-run cancellation, and never invokes factory reset).
    - Optionally activate Device Admin inside **Danger Zone** to enable the Nuclear Option.
 
@@ -84,7 +84,7 @@ Because flash controllers use **Flash Translation Layers (FTL)**, **wear levelin
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
   ```
 - **Project Documentation**:
-  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.6` & unreleased changes)
+  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.6.1`)
   - [CURRENT_STATE.md](CURRENT_STATE.md) — Architecture, module responsibilities, and security assumptions
   - [EMULATOR_TESTING.md](EMULATOR_TESTING.md) — AVD profiles, API 29/30/37 quirks, virtual SD card setup, and E2E test checklists
   - [LICENSE](LICENSE) — MIT License
