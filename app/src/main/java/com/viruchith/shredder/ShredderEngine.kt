@@ -71,13 +71,16 @@ object ShredderEngine {
     val freeSpaceWipeStatusFlow = MutableStateFlow("")
     val freeSpaceWipeLogFlow = MutableStateFlow<List<String>>(emptyList())
     val destructiveOperationFlow = MutableStateFlow<String?>(null)
+    val currentAlgorithmFlow = MutableStateFlow<ShredAlgorithm>(ShredAlgorithm.Standard)
     val deleteAfterShredFlow = MutableStateFlow(false)
+    val allowHighRiskOverrideFlow = MutableStateFlow(false)
 
     // AtomicLongs ensure thread-safe progress tracking across parallel shredding tasks.
     private var totalBytesToShred = AtomicLong(0L)
     private var shreddedBytes = AtomicLong(0L)
     private val cancelTokens = ConcurrentHashMap<String, Boolean>()
     private val operationLock = Any()
+    private val initLock = Any()
 
     // The currently selected secure deletion algorithm
     var currentAlgorithm: ShredAlgorithm = ShredAlgorithm.Standard
@@ -85,6 +88,10 @@ object ShredderEngine {
 
     // Whether individual shred runs delete files and folders after overwriting (default: false / in-place only)
     var deleteAfterShred: Boolean = false
+        private set
+
+    // Whether overridable high-risk paths (primary top-level user dirs & Android subdirs) bypass the warning filter
+    var allowHighRiskOverride: Boolean = false
         private set
 
     private var preferences: ShredderPreferences? = null
@@ -95,31 +102,65 @@ object ShredderEngine {
 
     /**
      * Initializes the ShredderEngine, loading previously persisted algorithm and deletion settings.
+     * Safe and idempotent across MainActivity and ShredderService entry points.
      */
     fun init(context: Context) {
-        val prefs = ShredderPreferences.getInstance(context)
-        preferences = prefs
-        currentAlgorithm = prefs.getSelectedAlgorithm()
-        val deleteEnabled = prefs.isDeleteAfterShredEnabled()
-        deleteAfterShred = deleteEnabled
-        deleteAfterShredFlow.value = deleteEnabled
+        synchronized(initLock) {
+            if (preferences != null) return
+            val prefs = ShredderPreferences.getInstance(context.applicationContext)
+            preferences = prefs
+            val savedAlgorithm = prefs.getSelectedAlgorithm()
+            currentAlgorithm = savedAlgorithm
+            currentAlgorithmFlow.value = savedAlgorithm
+            val deleteEnabled = prefs.isDeleteAfterShredEnabled()
+            deleteAfterShred = deleteEnabled
+            deleteAfterShredFlow.value = deleteEnabled
+            val overrideEnabled = prefs.isAllowHighRiskOverrideEnabled()
+            allowHighRiskOverride = overrideEnabled
+            allowHighRiskOverrideFlow.value = overrideEnabled
+        }
     }
 
     /**
      * Updates the active shredding algorithm and persists the configuration.
      */
-    fun setAlgorithm(algo: ShredAlgorithm) {
-        currentAlgorithm = algo
-        preferences?.setSelectedAlgorithm(algo)
+    fun setAlgorithm(algo: ShredAlgorithm, context: Context? = null) {
+        synchronized(initLock) {
+            if (preferences == null && context != null) {
+                init(context)
+            }
+            currentAlgorithm = algo
+            currentAlgorithmFlow.value = algo
+            preferences?.setSelectedAlgorithm(algo)
+        }
     }
 
     /**
      * Updates whether individual shred runs delete files/folders after overwriting and persists it.
      */
-    fun setDeleteAfterShred(enabled: Boolean) {
-        deleteAfterShred = enabled
-        deleteAfterShredFlow.value = enabled
-        preferences?.setDeleteAfterShredEnabled(enabled)
+    fun setDeleteAfterShred(enabled: Boolean, context: Context? = null) {
+        synchronized(initLock) {
+            if (preferences == null && context != null) {
+                init(context)
+            }
+            deleteAfterShred = enabled
+            deleteAfterShredFlow.value = enabled
+            preferences?.setDeleteAfterShredEnabled(enabled)
+        }
+    }
+
+    /**
+     * Updates whether overridable high-risk paths can proceed without the warning filter and persists it.
+     */
+    fun setAllowHighRiskOverride(enabled: Boolean, context: Context? = null) {
+        synchronized(initLock) {
+            if (preferences == null && context != null) {
+                init(context)
+            }
+            allowHighRiskOverride = enabled
+            allowHighRiskOverrideFlow.value = enabled
+            preferences?.setAllowHighRiskOverrideEnabled(enabled)
+        }
     }
 
     /**

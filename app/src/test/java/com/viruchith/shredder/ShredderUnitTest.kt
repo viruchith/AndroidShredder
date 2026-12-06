@@ -203,8 +203,14 @@ class ShredderUnitTest {
     // ==========================================
 
     @Test
-    fun testDestructiveOrchestrator_protectsSecondaryVolumeRootAndTopLevelDirs() {
+    fun testDestructiveOrchestrator_allowsExternalTopLevelDirsWhileProtectingRootsAndAndroidDirs() {
+        val primaryRoot = tempFolder.newFolder("emulated_0")
+        val primaryDownload = File(primaryRoot, "Download").apply { mkdirs() }
+        val primaryDcim = File(primaryRoot, "DCIM").apply { mkdirs() }
+        val primaryFile = File(primaryDownload, "report.pdf").apply { writeText("primary") }
+
         val sdRoot = tempFolder.newFolder("1234-5678")
+        val sdDownload = File(sdRoot, "Download").apply { mkdirs() }
         val sdDcim = File(sdRoot, "DCIM").apply { mkdirs() }
         val sdAndroidData = File(sdRoot, "Android/data").apply { mkdirs() }
         val sdUserFolder = File(sdRoot, "WorkDocs").apply { mkdirs() }
@@ -212,20 +218,179 @@ class ShredderUnitTest {
         val sdDoc = File(sdUserFolder, "secret.pdf").apply { writeText("secret") }
 
         val extraRoots = listOf(sdRoot)
+        val primaryLower = primaryRoot.canonicalPath.lowercase()
+        val allRootsLower = setOf(primaryLower, sdRoot.canonicalPath.lowercase())
 
+        // Primary root and primary top-level user directories remain protected
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(primaryLower, allRootsLower, primaryLower)
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryDownload.canonicalPath.lowercase(),
+                allRootsLower,
+                primaryLower
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryDcim.canonicalPath.lowercase(),
+                allRootsLower,
+                primaryLower
+            )
+        )
+        assertFalse(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryFile.canonicalPath.lowercase(),
+                allRootsLower,
+                primaryLower
+            )
+        )
+
+        // Secondary volume root and /Android/data remain protected
         assertTrue(DestructiveOrchestrator.isHighRiskPath(sdRoot, extraRoots))
-        assertTrue(DestructiveOrchestrator.isHighRiskPath(sdDcim, extraRoots))
         assertTrue(DestructiveOrchestrator.isHighRiskPath(sdAndroidData, extraRoots))
 
+        // Top-level Download / DCIM / user folders on external pendrive/SD card are safely shreddable
+        assertFalse(DestructiveOrchestrator.isHighRiskPath(sdDownload, extraRoots))
+        assertFalse(DestructiveOrchestrator.isHighRiskPath(sdDcim, extraRoots))
         assertFalse(DestructiveOrchestrator.isHighRiskPath(sdUserFolder, extraRoots))
         assertFalse(DestructiveOrchestrator.isHighRiskPath(sdPhoto, extraRoots))
         assertFalse(DestructiveOrchestrator.isHighRiskPath(sdDoc, extraRoots))
 
         val filtered = DestructiveOrchestrator.filterSafelyShreddable(
-            listOf(sdRoot, sdDcim, sdAndroidData, sdPhoto, sdDoc),
+            listOf(sdRoot, sdDownload, sdDcim, sdAndroidData, sdPhoto, sdDoc),
             extraRoots
         )
-        assertEquals(listOf(sdPhoto, sdDoc), filtered)
+        assertEquals(listOf(sdDownload, sdDcim, sdPhoto, sdDoc), filtered)
+    }
+
+    @Test
+    fun testDestructiveOrchestrator_safRulesProtectPrimaryUserDirsButAllowExternalVolumeDownload() {
+        // Primary SAF tree: root, /Android/data, and top-level /Download are high-risk; files inside are allowed
+        assertTrue(DestructiveOrchestrator.isHighRiskSafDocId("primary:", "primary:", "primary"))
+        assertTrue(DestructiveOrchestrator.isHighRiskSafDocId("primary:Android/data", "primary:", "primary"))
+        assertTrue(DestructiveOrchestrator.isHighRiskSafDocId("primary:Download", "primary:", "primary"))
+        assertFalse(DestructiveOrchestrator.isHighRiskSafDocId("primary:Download/file.txt", "primary:", "primary"))
+
+        // External USB/SD SAF tree: root and /Android/data stay protected, while /Download and /DCIM are allowed
+        assertTrue(DestructiveOrchestrator.isHighRiskSafDocId("32EC-10F9:", "32EC-10F9:", "32EC-10F9"))
+        assertTrue(DestructiveOrchestrator.isHighRiskSafDocId("32EC-10F9:Android/data", "32EC-10F9:", "32EC-10F9"))
+        assertFalse(DestructiveOrchestrator.isHighRiskSafDocId("32EC-10F9:Download", "32EC-10F9:", "32EC-10F9"))
+        assertFalse(DestructiveOrchestrator.isHighRiskSafDocId("32EC-10F9:DCIM", "32EC-10F9:", "32EC-10F9"))
+        assertFalse(DestructiveOrchestrator.isHighRiskSafDocId("32EC-10F9:Download/item.bin", "32EC-10F9:", "32EC-10F9"))
+    }
+
+    @Test
+    fun testDestructiveOrchestrator_overrideAllowsOverridableDirsButNeverCriticalRoots() {
+        val primaryRoot = tempFolder.newFolder("primary_override")
+        val primaryDownload = File(primaryRoot, "Download").apply { mkdirs() }
+        val primaryAndroidData = File(primaryRoot, "Android/data").apply { mkdirs() }
+        val sdRoot = tempFolder.newFolder("usb_override")
+
+        val primaryLower = primaryRoot.canonicalPath.lowercase()
+        val sdLower = sdRoot.canonicalPath.lowercase()
+        val allRoots = setOf(primaryLower, sdLower)
+
+        // Default mode blocks overridable directories
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryDownload.canonicalPath.lowercase(),
+                allRoots,
+                primaryLower,
+                allowOverridable = false
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryAndroidData.canonicalPath.lowercase(),
+                allRoots,
+                primaryLower,
+                allowOverridable = false
+            )
+        )
+
+        // Override mode permits primary Download & Android/data, but strictly blocks volume/OS roots
+        assertFalse(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryDownload.canonicalPath.lowercase(),
+                allRoots,
+                primaryLower,
+                allowOverridable = true
+            )
+        )
+        assertFalse(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryAndroidData.canonicalPath.lowercase(),
+                allRoots,
+                primaryLower,
+                allowOverridable = true
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                primaryLower,
+                allRoots,
+                primaryLower,
+                allowOverridable = true
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                sdLower,
+                allRoots,
+                primaryLower,
+                allowOverridable = true
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskCanonicalPath(
+                "/system",
+                allRoots,
+                primaryLower,
+                allowOverridable = true
+            )
+        )
+
+        // SAF override permits primary:Download & Android/data, but strictly blocks SAF tree roots
+        assertFalse(
+            DestructiveOrchestrator.isHighRiskSafDocId(
+                "primary:Download",
+                "primary:",
+                "primary",
+                allowOverridable = true
+            )
+        )
+        assertFalse(
+            DestructiveOrchestrator.isHighRiskSafDocId(
+                "32EC-10F9:Android/data",
+                "32EC-10F9:",
+                "32EC-10F9",
+                allowOverridable = true
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskSafDocId(
+                "primary:",
+                "primary:",
+                "primary",
+                allowOverridable = true
+            )
+        )
+        assertTrue(
+            DestructiveOrchestrator.isHighRiskSafDocId(
+                "32EC-10F9:",
+                "32EC-10F9:",
+                "32EC-10F9",
+                allowOverridable = true
+            )
+        )
+    }
+
+    @Test
+    fun testAllowHighRiskOverride_defaultsToFalse() {
+        assertFalse(ShredderEngine.allowHighRiskOverride)
+        assertFalse(ShredderEngine.allowHighRiskOverrideFlow.value)
     }
 
     // ==========================================

@@ -20,7 +20,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setSelectedAlgorithm(algorithm: ShredAlgorithm) {
-        prefs.edit {
+        prefs.edit(commit = true) {
             putString("selected_algorithm", algorithm.name)
         }
     }
@@ -30,7 +30,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setBufferSize(size: Int) {
-        prefs.edit {
+        prefs.edit(commit = true) {
             putInt("buffer_size", size)
         }
     }
@@ -40,13 +40,24 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setDeleteAfterShredEnabled(enabled: Boolean) {
-        prefs.edit {
+        prefs.edit(commit = true) {
             putBoolean(KEY_DELETE_AFTER_SHRED, enabled)
+        }
+    }
+
+    fun isAllowHighRiskOverrideEnabled(): Boolean {
+        return prefs.getBoolean(KEY_ALLOW_HIGH_RISK_OVERRIDE, false)
+    }
+
+    fun setAllowHighRiskOverrideEnabled(enabled: Boolean) {
+        prefs.edit(commit = true) {
+            putBoolean(KEY_ALLOW_HIGH_RISK_OVERRIDE, enabled)
         }
     }
 
     companion object {
         private const val KEY_DELETE_AFTER_SHRED = "delete_after_shred"
+        private const val KEY_ALLOW_HIGH_RISK_OVERRIDE = "allow_high_risk_override"
 
         @Volatile
         private var INSTANCE: ShredderPreferences? = null

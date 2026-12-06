@@ -94,7 +94,7 @@ fun SettingsScreen(
     deviceAdminLauncher: ActivityResultLauncher<Intent>,
     onBack: () -> Unit
 ) {
-    var selectedAlgo by remember { mutableStateOf(ShredderEngine.currentAlgorithm) }
+    val selectedAlgo by ShredderEngine.currentAlgorithmFlow.collectAsState()
     var showFreeSpaceConfirmDialog by remember { mutableStateOf(false) }
     var freeSpaceAckChecked by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
@@ -136,6 +136,7 @@ fun SettingsScreen(
     val isFreeSpaceWipeRunning = freeSpaceWipeState.status == FreeSpaceWipeStatus.WRITING ||
         freeSpaceWipeState.status == FreeSpaceWipeStatus.CLEANING_UP
     val deleteAfterShred by ShredderEngine.deleteAfterShredFlow.collectAsState()
+    val allowHighRiskOverride by ShredderEngine.allowHighRiskOverrideFlow.collectAsState()
     val activeDestructiveOp by ShredderEngine.destructiveOperationFlow.collectAsState()
     val isFileShredRunning = activeDestructiveOp == "FILE_SHRED"
 
@@ -170,8 +171,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            selectedAlgo = algo
-                            ShredderEngine.setAlgorithm(algo)
+                            ShredderEngine.setAlgorithm(algo, context)
                         },
                     colors = CardDefaults.cardColors(
                         containerColor = if (selectedAlgo == algo) {
@@ -191,8 +191,7 @@ fun SettingsScreen(
                         RadioButton(
                             selected = (selectedAlgo == algo),
                             onClick = {
-                                selectedAlgo = algo
-                                ShredderEngine.setAlgorithm(algo)
+                                ShredderEngine.setAlgorithm(algo, context)
                             }
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -256,7 +255,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = !isFileShredRunning) {
-                        ShredderEngine.setDeleteAfterShred(!deleteAfterShred)
+                        ShredderEngine.setDeleteAfterShred(!deleteAfterShred, context)
                     },
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -289,7 +288,49 @@ fun SettingsScreen(
                     Switch(
                         checked = deleteAfterShred,
                         enabled = !isFileShredRunning,
-                        onCheckedChange = { ShredderEngine.setDeleteAfterShred(it) }
+                        onCheckedChange = { ShredderEngine.setDeleteAfterShred(it, context) }
+                    )
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !isFileShredRunning) {
+                        ShredderEngine.setAllowHighRiskOverride(!allowHighRiskOverride, context)
+                    },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Override high-risk path protection",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (allowHighRiskOverride) {
+                                "Enabled: Primary top-level media folders (Download, DCIM, Pictures, etc.) and Android subtrees bypass the high-risk filter and go straight to shred confirmation. OS and volume roots remain protected."
+                            } else {
+                                "Disabled (Default): Primary top-level media folders and Android subtrees trigger a warning dialog where you can either filter them out or manually override protection. OS and volume roots remain always protected."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = allowHighRiskOverride,
+                        enabled = !isFileShredRunning,
+                        onCheckedChange = { ShredderEngine.setAllowHighRiskOverride(it, context) }
                     )
                 }
             }
