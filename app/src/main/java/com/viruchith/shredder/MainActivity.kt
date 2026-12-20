@@ -61,6 +61,8 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -70,6 +72,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -1599,144 +1602,214 @@ class MainActivity : FragmentActivity() {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(24.dp)
+                    .padding(20.dp)
                     .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(
-                    text = "Secure Shredder",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "Version $appVersion",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.Gray
-                )
+                // Header Card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Shredder",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Secure File Shredder & Free Space Wiper for Android",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Version $appVersion",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
+                // Overview Section
                 Text(
                     text = "Description",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.secondary
                 )
                 Text(
-                    text = "Secure Shredder is a high-security utility engineered to permanently destroy files, folders, and partition free space across internal storage, external SD cards, and USB OTG drives. By combining multi-pass overwrites with low-level metadata sanitization, Shredder guarantees that shredded files are protected against post-deletion recovery from advanced forensic tools.",
+                    text = "Shredder is an open-source, high-security utility engineered to permanently sanitize files, directories, and partition free space across internal storage, external SD cards, and USB OTG drives. Combining multi-pass overwrite sequences with low-level file metadata obfuscation, Shredder prevents data recovery from modern forensic recovery software.",
                     style = MaterialTheme.typography.bodyMedium,
                     lineHeight = 20.sp
                 )
 
+                // Key Capabilities Section
                 Text(
-                    text = "Algorithms Used",
+                    text = "Key Features & Capabilities",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "• In-Place Shredding by Default: Overwrites files in place across all passes without deleting unless 'Delete files & folders after shredding' is toggled on in Settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "• Multi-Volume & USB OTG Discovery: Supports direct POSIX files (MANAGE_EXTERNAL_STORAGE) and Storage Access Framework (SAF tree URIs) with live hot-plug monitoring across Android 7.0 through Android 17.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "• Optimized Free Space Wiper: Fills unallocated storage until disk exhaustion (ENOSPC) using fast Xorshift64* PRNG entropy, 64 MB hardware sync intervals, and 10 ms thermal micro-yielding to prevent USB OTG drive overheating.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "• System-Path Protection: DestructiveOrchestrator strictly blocks OS directories and volume roots, with optional overrides for primary top-level user media folders.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "• Mandatory Security Gating: Blocks app access on devices without a configured screen lock and gates sensitive actions with native BiometricPrompt challenges.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                        Text(
+                            text = "• Emergency Nuclear Option: Isolated factory reset (DeviceAdmin wipeData) with double-confirmation and biometric verification.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+
+                // Supported Algorithms Section
+                Text(
+                    text = "Supported Overwrite Algorithms",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.secondary
                 )
                 Text(
-                    text = "• Fast (1-pass): Overwrites files with a single pass of cryptographically strong random entropy. Recommended for Solid-State Drives (SSDs).\n" +
-                        "• Standard (3-pass): Default scheme. Overwrites files with random data, then alternating bit-flipping pattern cells (0xAA, 0x55), then a final pass of random entropy.\n" +
-                        "• DoD 5220.22-M (7-pass): Full United States Department of Defense compliant sequence (Zeros -> Ones -> Random -> Pattern 0x96 -> Zeros -> Ones -> Random).\n" +
-                        "• Bruce Schneier (7-pass): Bruce Schneier's block boundary algorithm (Zeros -> Ones -> 5 passes of random entropy).\n" +
-                        "• Peter Gutmann (35-pass): Peter Gutmann's exhaustive 35-pass sequence for legacy magnetic media.",
+                    text = "• Fast (1-pass): Overwrites data with a single pass of pseudo-random entropy. Recommended for SSDs, eMMC, and UFS flash memory.\n" +
+                        "• Standard (3-pass): Default scheme. Overwrites with random data, alternating bit-flipping patterns (0xAA, 0x55), and random data.\n" +
+                        "• DoD 5220.22-M (7-pass): US Department of Defense compliant sequence (0x00 → 0xFF → Random → 0x96 → 0x00 → 0xFF → Random).\n" +
+                        "• Bruce Schneier (7-pass): Bruce Schneier's block sequence (0x00 → 0xFF → 5 passes of random entropy).\n" +
+                        "• Peter Gutmann (35-pass): Peter Gutmann's 35-pass sequence for legacy magnetic media.",
                     style = MaterialTheme.typography.bodyMedium,
                     lineHeight = 20.sp
                 )
 
+                // Author & Links Section
                 Text(
-                    text = "Author",
+                    text = "Author & Project Links",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.secondary
                 )
-                Text(
-                    text = "Viruchith Ganesan",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-
-                Text(
-                    text = "Links",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-
-                val websiteUri = "https://viruchith.com"
-                val repoUri = "https://github.com/viruchith/AndroidShredder"
-
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Website",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = websiteUri,
-                        color = MaterialTheme.colorScheme.primary,
-                        textDecoration = TextDecoration.Underline,
+                        text = "Author: Viruchith Ganesan",
                         style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier
-                            .clickable {
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    val websiteUri = "https://viruchith.com"
+                    val repoUri = "https://github.com/viruchith/AndroidShredder"
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Website: ",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = websiteUri,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable {
                                 try {
                                     val intent = Intent(Intent.ACTION_VIEW, websiteUri.toUri())
                                     context.startActivity(intent)
                                 } catch (_: Exception) {
-                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT)
-                                        .show()
+                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            .padding(vertical = 4.dp)
-                    )
-                }
+                        )
+                    }
 
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "GitHub Repository",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = repoUri,
-                        color = MaterialTheme.colorScheme.primary,
-                        textDecoration = TextDecoration.Underline,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier
-                            .clickable {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "GitHub: ",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = repoUri,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable {
                                 try {
                                     val intent = Intent(Intent.ACTION_VIEW, repoUri.toUri())
                                     context.startActivity(intent)
                                 } catch (_: Exception) {
-                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT)
-                                        .show()
+                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            .padding(vertical = 4.dp)
-                    )
+                        )
+                    }
                 }
-
-                Spacer(modifier = Modifier.height(8.dp))
 
                 val currentYear = java.util.Calendar.getInstance()[java.util.Calendar.YEAR]
                 Text(
-                    text = "© $currentYear Viruchith Ganesan. All rights reserved.",
+                    text = "© $currentYear Viruchith Ganesan. Released under the MIT License.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.Gray
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                Text(
-                    text = "Disclaimer & Legal Terms",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.Red
-                )
-                Text(
-                    text = "Secure Shredder is a high-security tool that performs permanent, IRREVERSIBLE file destruction. " +
-                        "By using this application, you agree that you are solely responsible for its utilization and any resulting loss of data. " +
-                        "The author and contributors provide this software 'as-is' and shall not be held liable for accidental files deletion, " +
-                        "bricked systems, or disk formatting issues caused by shredding operations or the Nuclear option. Please use with caution.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    lineHeight = 20.sp
-                )
+                // Disclaimer Card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Disclaimer & Legal Terms",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Shredder performs permanent, IRREVERSIBLE file overwriting and storage sanitization. By using this application, you agree that you are solely responsible for its utilization and any resulting data loss. The author and contributors provide this software 'as-is' without warranties of any kind and shall not be held liable for accidental file deletion or hardware issues.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
             }
         }
     }
