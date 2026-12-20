@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-06
+
+### Added
+- **GitHub Releases Auto-Update & Manual Refresh**:
+  - Added `updater/` module (`AppUpdateManager`, `GitHubReleaseModel`, `UpdateCheckResult`) to fetch latest release metadata from `https://api.github.com/repos/viruchith/AndroidShredder/releases/latest`, perform semantic version comparisons (`isNewerVersion`), enqueue release APK downloads via `DownloadManager`, and trigger native package installation using `FileProvider`.
+  - Added **App Updates** card in `SettingsScreen` with persistent **Auto-check for updates** `Switch` (`KEY_AUTO_UPDATE_CHECK`), manual **Check for Updates** button, status text, and release details dialog.
+  - Added non-intrusive background startup update check in `MainActivity` when auto-check is enabled (> 24 hours since last check) with an in-app Update Banner.
+  - Added `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions and `FileProvider` (`res/xml/file_paths.xml`) to `AndroidManifest.xml`.
+  - Added 3 unit tests in `ShredderUnitTest` covering SemVer comparison edge cases (28 total passing unit tests).
+
+### Changed
+- Bumped `versionCode` to `10`, `versionName` to `1.7.0`, and `AboutScreen` fallback version to `1.7.0`.
+
 ## [1.6.2] - 2026-12-06
 
 ### Added

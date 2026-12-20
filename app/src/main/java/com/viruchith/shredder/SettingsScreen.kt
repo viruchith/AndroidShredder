@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -42,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +63,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +83,10 @@ import com.viruchith.shredder.storage.StorageVolumeInfo
 import com.viruchith.shredder.storage.StorageVolumeMonitor
 import com.viruchith.shredder.storage.VolumeAccessMode
 import com.viruchith.shredder.storage.VolumeKind
+import com.viruchith.shredder.updater.AppUpdateManager
+import com.viruchith.shredder.updater.GitHubRelease
+import com.viruchith.shredder.updater.UpdateCheckResult
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -333,6 +340,181 @@ fun SettingsScreen(
                         onCheckedChange = { ShredderEngine.setAllowHighRiskOverride(it, context) }
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "App Updates",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            var autoUpdateCheck by remember {
+                mutableStateOf(ShredderPreferences.getInstance(context).isAutoUpdateCheckEnabled())
+            }
+            var updateStatusText by remember { mutableStateOf<String?>(null) }
+            var isCheckingUpdate by remember { mutableStateOf(false) }
+            var availableRelease by remember { mutableStateOf<GitHubRelease?>(null) }
+            var showReleaseDialog by remember { mutableStateOf(false) }
+            val coroutineScope = rememberCoroutineScope()
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-check for updates",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Periodically check GitHub Releases for new versions of Shredder.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = autoUpdateCheck,
+                            onCheckedChange = { checked ->
+                                autoUpdateCheck = checked
+                                ShredderPreferences.getInstance(context).setAutoUpdateCheckEnabled(checked)
+                            }
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isCheckingUpdate = true
+                            updateStatusText = "Checking GitHub Releases..."
+                            availableRelease = null
+                            coroutineScope.launch {
+                                when (val result = AppUpdateManager.checkLatestRelease(context)) {
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        isCheckingUpdate = false
+                                        availableRelease = result.release
+                                        updateStatusText = "Update available: ${result.release.tagName}"
+                                    }
+                                    is UpdateCheckResult.UpToDate -> {
+                                        isCheckingUpdate = false
+                                        updateStatusText = "App is up to date (v${result.currentVersion})"
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        isCheckingUpdate = false
+                                        updateStatusText = "Check failed: ${result.message}"
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isCheckingUpdate,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text("Check for Updates")
+                    }
+
+                    updateStatusText?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (availableRelease != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    availableRelease?.let { release ->
+                        Button(
+                            onClick = { showReleaseDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("View & Install ${release.tagName}")
+                        }
+                    }
+                }
+            }
+
+            if (showReleaseDialog && availableRelease != null) {
+                val release = availableRelease!!
+                AlertDialog(
+                    onDismissRequest = { showReleaseDialog = false },
+                    title = { Text("Update Available: ${release.tagName}") },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = release.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (release.body.isNotBlank()) {
+                                Text(
+                                    text = release.body,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Text(
+                                text = "File size: ${formatBytes(release.apkSizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showReleaseDialog = false
+                                val downloadId = AppUpdateManager.enqueueApkDownload(context, release)
+                                if (downloadId != -1L) {
+                                    Toast.makeText(
+                                        context,
+                                        "Downloading ${release.tagName}... Check notifications.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Download failed to start.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Text("Download APK")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showReleaseDialog = false }) {
+                            Text("Later")
+                        }
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

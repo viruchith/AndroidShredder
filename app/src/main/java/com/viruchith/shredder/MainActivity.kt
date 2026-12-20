@@ -122,6 +122,9 @@ import com.viruchith.shredder.storage.StorageVolumeMonitor
 import com.viruchith.shredder.storage.VolumeAccessMode
 import com.viruchith.shredder.storage.VolumeKind
 import com.viruchith.shredder.ui.theme.ShredderTheme
+import com.viruchith.shredder.updater.AppUpdateManager
+import com.viruchith.shredder.updater.GitHubRelease
+import com.viruchith.shredder.updater.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -216,6 +219,28 @@ class MainActivity : FragmentActivity() {
         if (!isAuthenticated) {
             AuthenticationBarrier(context, securityGating) { isAuthenticated = true }
             return
+        }
+
+        var autoUpdateRelease by remember { mutableStateOf<GitHubRelease?>(null) }
+        var showAutoUpdateBanner by remember { mutableStateOf(false) }
+
+        LaunchedEffect(isAuthenticated) {
+            if (isAuthenticated) {
+                val prefs = ShredderPreferences.getInstance(context)
+                if (prefs.isAutoUpdateCheckEnabled()) {
+                    val lastCheck = prefs.getLastUpdateCheckTime()
+                    val now = System.currentTimeMillis()
+                    if (now - lastCheck >= 24 * 60 * 60 * 1000L) {
+                        when (val result = AppUpdateManager.checkLatestRelease(context.applicationContext)) {
+                            is UpdateCheckResult.UpdateAvailable -> {
+                                autoUpdateRelease = result.release
+                                showAutoUpdateBanner = true
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
         }
 
         val defaultRoot = remember { Environment.getExternalStorageDirectory() }
@@ -657,36 +682,89 @@ class MainActivity : FragmentActivity() {
                                 .fillMaxSize()
                                 .padding(innerPadding)
                         ) {
-                            FileList(
-                                targets = displayedTargets,
-                                selectedTargets = selectedTargets,
-                                isLoading = isLoadingDir,
-                                onDirClick = { target ->
-                                    when (target) {
-                                        is StorageTarget.FileTarget -> {
-                                            val loc = currentLocation
-                                            if (loc is BrowserLocation.DirectDir) {
-                                                currentLocation = loc.copy(dir = target.file)
-                                            }
-                                        }
-                                        is StorageTarget.SafTarget -> {
-                                            val loc = currentLocation
-                                            if (loc is BrowserLocation.SafDir) {
-                                                currentLocation = loc.copy(
-                                                    currentUri = target.uri,
-                                                    trail = loc.trail + (target.name to target.uri)
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (showAutoUpdateBanner && autoUpdateRelease != null) {
+                                    val release = autoUpdateRelease!!
+                                    Card(
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Update Available: ${release.tagName}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                                 )
+                                                Text(
+                                                    text = "A new version of Shredder is ready.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val downloadId = AppUpdateManager.enqueueApkDownload(context, release)
+                                                    showAutoUpdateBanner = false
+                                                    if (downloadId != -1L) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Downloading ${release.tagName}... Check notifications.",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
+                                            ) {
+                                                Text("Update")
+                                            }
+                                            IconButton(onClick = { showAutoUpdateBanner = false }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Dismiss")
                                             }
                                         }
                                     }
-                                },
-                                onTargetToggle = { target ->
-                                    val updated =
-                                        FileSelectionLogic.toggleSelection(selectedTargets, target)
-                                    selectedTargets.clear()
-                                    selectedTargets.addAll(updated)
                                 }
-                            )
+
+                                FileList(
+                                    targets = displayedTargets,
+                                    selectedTargets = selectedTargets,
+                                    isLoading = isLoadingDir,
+                                    onDirClick = { target ->
+                                        when (target) {
+                                            is StorageTarget.FileTarget -> {
+                                                val loc = currentLocation
+                                                if (loc is BrowserLocation.DirectDir) {
+                                                    currentLocation = loc.copy(dir = target.file)
+                                                }
+                                            }
+                                            is StorageTarget.SafTarget -> {
+                                                val loc = currentLocation
+                                                if (loc is BrowserLocation.SafDir) {
+                                                    currentLocation = loc.copy(
+                                                        currentUri = target.uri,
+                                                        trail = loc.trail + (target.name to target.uri)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onTargetToggle = { target ->
+                                        val updated =
+                                            FileSelectionLogic.toggleSelection(selectedTargets, target)
+                                        selectedTargets.clear()
+                                        selectedTargets.addAll(updated)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1580,9 +1658,9 @@ class MainActivity : FragmentActivity() {
         val context = LocalContext.current
         val appVersion = remember(context) {
             try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.2"
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0"
             } catch (_: Exception) {
-                "1.6.2"
+                "1.7.0"
             }
         }
         val scrollState = rememberScrollState()

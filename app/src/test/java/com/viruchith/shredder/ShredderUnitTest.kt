@@ -6,6 +6,7 @@ import com.viruchith.shredder.browser.BrowserNode
 import com.viruchith.shredder.browser.FileBrowserModel
 import com.viruchith.shredder.browser.FileSelectionLogic
 import com.viruchith.shredder.destructive.DestructiveOrchestrator
+import com.viruchith.shredder.updater.AppUpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -600,5 +601,29 @@ class ShredderUnitTest {
         } finally {
             readOnlyFile.setWritable(true)
         }
+    }
+
+    @Test
+    fun testSemVerComparison_higherVersion_returnsTrue() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2", "1.7.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2", "1.6.3"))
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2", "2.0.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2", "1.6.2.1"))
+    }
+
+    @Test
+    fun testSemVerComparison_sameOrLowerVersion_returnsFalse() {
+        assertFalse(AppUpdateManager.isNewerVersion("1.6.2", "1.6.2"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.6.2", "1.6.1"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.6.2", "1.5.9"))
+        assertFalse(AppUpdateManager.isNewerVersion("2.0.0", "1.9.9"))
+    }
+
+    @Test
+    fun testSemVerComparison_vPrefixAndBuildMetadata_handledCorrectly() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2", "v1.7.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("v1.6.2", "v1.7.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.2-beta1", "1.7.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("v1.6.2", "v1.6.2"))
     }
 }

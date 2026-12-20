@@ -1,6 +1,6 @@
 # Shredder — Secure File Shredder & Free Space Wiper for Android
 
-[![Version](https://img.shields.io/badge/Version-1.6.2-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
+[![Version](https://img.shields.io/badge/Version-1.7.0-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%E2%80%9317%20(API%2024%E2%80%9337)-green.svg)](https://developer.android.com)
 [![Kotlin & Jetpack Compose](https://img.shields.io/badge/Built%20with-Kotlin%20%26%20Jetpack%20Compose-blueviolet.svg)](https://developer.android.com/jetpack/compose)
@@ -14,6 +14,7 @@
 - **Internal Storage, SD Card & USB OTG Support**: Automatically discovers mounted internal storage, external SD cards, and USB OTG drives with live hot-plug/unmount updates. Works via direct file I/O on Android 11+ (`MANAGE_EXTERNAL_STORAGE`) and Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) across **Android 7.0 through Android 17**.
 - **In-Place Shredding by Default (Opt-In Deletion)**: Individual file and folder runs overwrite data in place across all passes and flush via `fsync` while keeping filenames, byte sizes, and directory structure intact. Enable **Delete files & folders after shredding** in Settings to rename, truncate to `0` bytes, and permanently unlink targets.
 - **Free Space Wiper**: Fills unallocated storage on Internal Storage, SD cards, USB OTG drives, or SAF-linked folders with temporary wipe chunks until disk exhaustion (`ENOSPC`), featuring fast PRNG entropy (`Xorshift64*`), 64 MB hardware sync intervals, and thermal micro-yielding to prevent USB OTG pendrive overheating and reduce forensic recovery of deleted files.
+- **GitHub Releases Auto-Update**: Built-in update engine checking `https://api.github.com/repos/viruchith/AndroidShredder/releases/latest` with persisted auto-check toggle, manual refresh button, SemVer comparison, background `DownloadManager` APK downloads, and `FileProvider` package installation.
 - **Anytime Browser Reload**: Refresh the active storage volume and directory tree from the Top App Bar at any time while preserving valid selections.
 - **Hardened Security Posture**: Blocks app access entirely on devices without a configured screen lock, protects OS paths and attached volume roots via `DestructiveOrchestrator` (with optional override for primary top-level media folders), and isolates a dual-confirmed **Nuclear Option** (factory reset) inside Settings.
 - **Reliable Background Execution**: Runs in an Android Foreground Service with `PARTIAL_WAKE_LOCK`, in-app `FLAG_KEEP_SCREEN_ON`, circular symlink/document-ID recursion guards, and a collapsible UI console that never leaks file paths to `logcat`.
@@ -84,7 +85,7 @@ Because flash controllers use **Flash Translation Layers (FTL)**, **wear levelin
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
   ```
 - **Project Documentation**:
-  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.6.2`)
+  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.7.0`)
   - [CURRENT_STATE.md](CURRENT_STATE.md) — Architecture, module responsibilities, and security assumptions
   - [EMULATOR_TESTING.md](EMULATOR_TESTING.md) — AVD profiles, API 29/30/37 quirks, virtual SD card setup, and E2E test checklists
   - [LICENSE](LICENSE) — MIT License

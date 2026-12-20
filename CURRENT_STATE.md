@@ -147,6 +147,10 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
     *   Increased hardware sync interval to 64 MB (`WIPE_SYNC_INTERVAL_BYTES`), reducing `fsync()` SCSI cache flush stalls by 75% on USB OTG buses.
     *   Throttled UI progress emissions (`WIPE_PROGRESS_UPDATE_INTERVAL_BYTES` = 8 MB) for smooth rendering without main-thread lock contention.
     *   Bumped `versionCode` to `9` and `versionName` to `1.6.2`.
+12. **GitHub Releases Auto-Update Engine (v1.7.0)**:
+    *   Added `updater/` package (`AppUpdateManager`, `GitHubReleaseModel`, `UpdateCheckResult`) checking `https://api.github.com/repos/viruchith/AndroidShredder/releases/latest` with `ShredderPreferences.isAutoUpdateCheckEnabled()`, manual refresh button in `SettingsScreen`, SemVer parser, background `DownloadManager` APK downloader, and `FileProvider` package installer (`res/xml/file_paths.xml`).
+    *   Expanded `ShredderUnitTest` to 28 passing unit tests (adding SemVer comparison tests).
+    *   Bumped `versionCode` to `10` and `versionName` to `1.7.0`.
 
 ---
 
