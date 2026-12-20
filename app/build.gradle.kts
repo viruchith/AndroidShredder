@@ -15,8 +15,8 @@ android {
         applicationId = "com.viruchith.shredder"
         minSdk = 24
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.6.1"
+        versionCode = 10
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
