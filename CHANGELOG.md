@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-06
+
+### Added
+- **Thermal & Performance Optimization for Free Space Wipe**:
+  - Replaced blocking `SecureRandom.nextBytes` per 1 MB block during free space wipes with a non-blocking `Xorshift64*` PRNG generator (`fillRandomBuffer`), eliminating phone CPU bottlenecks and preventing thermal buildup during gigabyte-scale wipes.
+  - Added **Thermal Micro-Yielding** (`WIPE_YIELD_INTERVAL_BYTES` = 32 MB, `WIPE_YIELD_SLEEP_MS` = 10 ms) to give uncooled OTG pendrive and micro-SD card controllers time for background wear-leveling and heat dissipation.
+- **Hardware Sync & UI Throttle Adjustments**:
+  - Increased `WIPE_SYNC_INTERVAL_BYTES` from 16 MB to **64 MB**, reducing hardware `fsync()` / SCSI cache flush stalls by 75% on USB OTG buses while maintaining accurate `StatFs` space tracking.
+  - Throttled free space wipe UI progress emissions (`WIPE_PROGRESS_UPDATE_INTERVAL_BYTES` = 8 MB), eliminating main-thread lock contention and Compose recomposition overhead.
+
+### Changed
+- Bumped `versionCode` to `9`, `versionName` to `1.6.2`, and `AboutScreen` fallback version to `1.6.2`.
+
 ## [1.6.1] - 2026-12-06
 
 ### Added

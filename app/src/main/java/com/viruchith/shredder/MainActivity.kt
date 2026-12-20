@@ -1577,9 +1577,9 @@ class MainActivity : FragmentActivity() {
         val context = LocalContext.current
         val appVersion = remember(context) {
             try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1"
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.2"
             } catch (_: Exception) {
-                "1.6.1"
+                "1.6.2"
             }
         }
         val scrollState = rememberScrollState()

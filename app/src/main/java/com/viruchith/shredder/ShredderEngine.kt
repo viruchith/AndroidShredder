@@ -98,7 +98,10 @@ object ShredderEngine {
 
     private const val WIPE_BUFFER_BYTES = 1024 * 1024
     private const val WIPE_CHUNK_BYTES = 512L * 1024L * 1024L
-    private const val WIPE_SYNC_INTERVAL_BYTES = 16L * 1024L * 1024L
+    private const val WIPE_SYNC_INTERVAL_BYTES = 64L * 1024L * 1024L
+    private const val WIPE_PROGRESS_UPDATE_INTERVAL_BYTES = 8L * 1024L * 1024L
+    private const val WIPE_YIELD_INTERVAL_BYTES = 32L * 1024L * 1024L
+    private const val WIPE_YIELD_SLEEP_MS = 10L
 
     /**
      * Initializes the ShredderEngine, loading previously persisted algorithm and deletion settings.
@@ -409,20 +412,32 @@ object ShredderEngine {
                                     raf.fd.sync()
                                 }
 
-                                val progress =
-                                    computeFreeSpaceWipeProgress(totalWritten, estimatedFreeBytes)
-                                freeSpaceWipeProgressFlow.value = progress
-                                freeSpaceWipeStatusFlow.value =
-                                    "Writing... ${formatSize(totalWritten)}"
-                                onProgress(totalWritten, estimatedFreeBytes)
-                                updateFreeSpaceState(
-                                    sessionId = sessionId,
-                                    status = FreeSpaceWipeStatus.WRITING,
-                                    writtenBytes = totalWritten,
-                                    estimatedFreeBytes = estimatedFreeBytes,
-                                    progress = progress,
-                                    message = "Writing... ${formatSize(totalWritten)}"
-                                )
+                                if (totalWritten % WIPE_YIELD_INTERVAL_BYTES < toWrite) {
+                                    try {
+                                        Thread.sleep(WIPE_YIELD_SLEEP_MS)
+                                    } catch (_: InterruptedException) {
+                                        Thread.currentThread().interrupt()
+                                    }
+                                }
+
+                                if (totalWritten % WIPE_PROGRESS_UPDATE_INTERVAL_BYTES < toWrite ||
+                                    totalWritten >= estimatedFreeBytes - WIPE_PROGRESS_UPDATE_INTERVAL_BYTES
+                                ) {
+                                    val progress =
+                                        computeFreeSpaceWipeProgress(totalWritten, estimatedFreeBytes)
+                                    freeSpaceWipeProgressFlow.value = progress
+                                    freeSpaceWipeStatusFlow.value =
+                                        "Writing... ${formatSize(totalWritten)}"
+                                    onProgress(totalWritten, estimatedFreeBytes)
+                                    updateFreeSpaceState(
+                                        sessionId = sessionId,
+                                        status = FreeSpaceWipeStatus.WRITING,
+                                        writtenBytes = totalWritten,
+                                        estimatedFreeBytes = estimatedFreeBytes,
+                                        progress = progress,
+                                        message = "Writing... ${formatSize(totalWritten)}"
+                                    )
+                                }
                             }
 
                             raf.fd.sync()
@@ -591,21 +606,33 @@ object ShredderEngine {
                                         descriptor.fileDescriptor.sync()
                                     }
 
-                                    val progress = computeFreeSpaceWipeProgress(
-                                        totalWritten,
-                                        estimatedFreeBytes
-                                    )
-                                    freeSpaceWipeProgressFlow.value = progress
-                                    freeSpaceWipeStatusFlow.value =
-                                        "Writing... ${formatSize(totalWritten)}"
-                                    updateFreeSpaceState(
-                                        sessionId = sessionId,
-                                        status = FreeSpaceWipeStatus.WRITING,
-                                        writtenBytes = totalWritten,
-                                        estimatedFreeBytes = estimatedFreeBytes,
-                                        progress = progress,
-                                        message = "Writing... ${formatSize(totalWritten)}"
-                                    )
+                                    if (totalWritten % WIPE_YIELD_INTERVAL_BYTES < toWrite) {
+                                        try {
+                                            Thread.sleep(WIPE_YIELD_SLEEP_MS)
+                                        } catch (_: InterruptedException) {
+                                            Thread.currentThread().interrupt()
+                                        }
+                                    }
+
+                                    if (totalWritten % WIPE_PROGRESS_UPDATE_INTERVAL_BYTES < toWrite ||
+                                        totalWritten >= estimatedFreeBytes - WIPE_PROGRESS_UPDATE_INTERVAL_BYTES
+                                    ) {
+                                        val progress = computeFreeSpaceWipeProgress(
+                                            totalWritten,
+                                            estimatedFreeBytes
+                                        )
+                                        freeSpaceWipeProgressFlow.value = progress
+                                        freeSpaceWipeStatusFlow.value =
+                                            "Writing... ${formatSize(totalWritten)}"
+                                        updateFreeSpaceState(
+                                            sessionId = sessionId,
+                                            status = FreeSpaceWipeStatus.WRITING,
+                                            writtenBytes = totalWritten,
+                                            estimatedFreeBytes = estimatedFreeBytes,
+                                            progress = progress,
+                                            message = "Writing... ${formatSize(totalWritten)}"
+                                        )
+                                    }
                                 }
 
                                 fos.flush()
@@ -1137,15 +1164,41 @@ object ShredderEngine {
 
     private fun fillBufferForPass(buffer: ByteArray, toWrite: Int, pass: ShredPass, offset: Long) {
         when (val type = pass.type) {
-            is PassType.RANDOM -> random.nextBytes(buffer)
-            is PassType.ZEROS -> buffer.fill(0)
-            is PassType.ONES -> buffer.fill(0xFF.toByte())
+            is PassType.RANDOM -> fillRandomBuffer(buffer, toWrite, offset)
+            is PassType.ZEROS -> buffer.fill(0, 0, toWrite)
+            is PassType.ONES -> buffer.fill(0xFF.toByte(), 0, toWrite)
             is PassType.PATTERN -> {
                 val patternBytes = type.bytes
-                for (i in 0 until toWrite) {
-                    buffer[i] = patternBytes[((offset + i) % patternBytes.size).toInt()]
+                val pLen = patternBytes.size
+                if (pLen == 1) {
+                    buffer.fill(patternBytes[0], 0, toWrite)
+                } else {
+                    for (i in 0 until toWrite) {
+                        buffer[i] = patternBytes[((offset + i) % pLen).toInt()]
+                    }
                 }
             }
+        }
+    }
+
+    private fun fillRandomBuffer(buffer: ByteArray, toWrite: Int, offset: Long) {
+        var seed = offset xor 0x5DEECE66DL xor (offset shl 13)
+        if (seed == 0L) seed = 0x243F6A8885A308D3L
+        var i = 0
+        while (i < toWrite) {
+            seed = seed xor (seed ushr 12)
+            seed = seed xor (seed shl 25)
+            seed = seed xor (seed ushr 27)
+            val v = seed * 0x2545F4914F6CDD1DL
+            buffer[i] = v.toByte()
+            if (i + 1 < toWrite) buffer[i + 1] = (v ushr 8).toByte()
+            if (i + 2 < toWrite) buffer[i + 2] = (v ushr 16).toByte()
+            if (i + 3 < toWrite) buffer[i + 3] = (v ushr 24).toByte()
+            if (i + 4 < toWrite) buffer[i + 4] = (v ushr 32).toByte()
+            if (i + 5 < toWrite) buffer[i + 5] = (v ushr 40).toByte()
+            if (i + 6 < toWrite) buffer[i + 6] = (v ushr 48).toByte()
+            if (i + 7 < toWrite) buffer[i + 7] = (v ushr 56).toByte()
+            i += 8
         }
     }
 

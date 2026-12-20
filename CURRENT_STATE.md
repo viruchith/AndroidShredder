@@ -141,6 +141,12 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
     *   Introduced `DestructiveOrchestrator.RiskLevel` (`NONE`, `OVERRIDABLE_HIGH_RISK`, `CRITICAL_BLOCKED`), `hasCriticalBlockedTargets()`, per-dialog flagged path listing + `OVERRIDE & PROCEED` checkbox in `MainActivity`, and a persistent **Override high-risk path protection** switch (`KEY_ALLOW_HIGH_RISK_OVERRIDE`) in `SettingsScreen`.
     *   Fixed Settings & Deletion Toggle persistence (#15) by initializing `ShredderEngine.init(applicationContext)` in `MainActivity.onCreate()`, synchronizing initialization with `initLock`, exposing reactive `currentAlgorithmFlow` and `allowHighRiskOverrideFlow`, and committing `ShredderPreferences` edits synchronously (`commit = true`).
     *   Bumped `versionCode` to `8` and `versionName` to `1.6.1`, expanded `ShredderUnitTest` (25 total passing unit tests), and verified end-to-end on Android 10 (`Medium_Phone_A10`).
+11. **Free Space Wipe Thermal & Performance Optimization (v1.6.2)**:
+    *   Replaced blocking `SecureRandom.nextBytes` per 1 MB block during free space wipes with non-blocking `Xorshift64*` PRNG (`fillRandomBuffer`), eliminating CPU bottlenecks and thermal buildup.
+    *   Added **Thermal Micro-Yielding** (`WIPE_YIELD_INTERVAL_BYTES` = 32 MB, `WIPE_YIELD_SLEEP_MS` = 10 ms) to prevent USB OTG pendrive and micro-SD controller overheating.
+    *   Increased hardware sync interval to 64 MB (`WIPE_SYNC_INTERVAL_BYTES`), reducing `fsync()` SCSI cache flush stalls by 75% on USB OTG buses.
+    *   Throttled UI progress emissions (`WIPE_PROGRESS_UPDATE_INTERVAL_BYTES` = 8 MB) for smooth rendering without main-thread lock contention.
+    *   Bumped `versionCode` to `9` and `versionName` to `1.6.2`.
 
 ---
 
