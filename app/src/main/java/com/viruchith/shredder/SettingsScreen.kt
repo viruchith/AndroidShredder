@@ -452,7 +452,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Default.SystemUpdate, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("View & Install ${release.tagName}")
+                            Text("View Release ${release.tagName} on GitHub")
                         }
                     }
                 }
@@ -479,34 +479,23 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
-                            Text(
-                                text = "File size: ${formatBytes(release.apkSizeBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (release.apkSizeBytes > 0) {
+                                Text(
+                                    text = "File size: ${formatBytes(release.apkSizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     },
                     confirmButton = {
                         Button(
                             onClick = {
                                 showReleaseDialog = false
-                                val downloadId = AppUpdateManager.enqueueApkDownload(context, release)
-                                if (downloadId != -1L) {
-                                    Toast.makeText(
-                                        context,
-                                        "Downloading ${release.tagName}... Check notifications.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        "Download failed to start.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                AppUpdateManager.openReleasePageInBrowser(context, release)
                             }
                         ) {
-                            Text("Download APK")
+                            Text("Open Release Page")
                         }
                     },
                     dismissButton = {

@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.7.0] - 2026-12-06
 
 ### Added
-- **GitHub Releases Auto-Update & Manual Refresh**:
-  - Added `updater/` module (`AppUpdateManager`, `GitHubReleaseModel`, `UpdateCheckResult`) to fetch latest release metadata from `https://api.github.com/repos/viruchith/AndroidShredder/releases/latest`, perform semantic version comparisons (`isNewerVersion`), enqueue release APK downloads via `DownloadManager`, and trigger native package installation using `FileProvider`.
+- **GitHub Releases Auto-Update & Browser Delegation**:
+  - Added `updater/` module (`AppUpdateManager`, `GitHubReleaseModel`, `UpdateCheckResult`) to query latest release metadata from `https://api.github.com/repos/viruchith/AndroidShredder/releases/latest`, perform semantic version comparisons (`isNewerVersion`), and open GitHub release download pages directly in the web browser.
   - Added **App Updates** card in `SettingsScreen` with persistent **Auto-check for updates** `Switch` (`KEY_AUTO_UPDATE_CHECK`), manual **Check for Updates** button, status text, and release details dialog.
   - Added non-intrusive background startup update check in `MainActivity` when auto-check is enabled (> 24 hours since last check) with an in-app Update Banner.
-  - Added `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions and `FileProvider` (`res/xml/file_paths.xml`) to `AndroidManifest.xml`.
+  - Added `INTERNET` permission to `AndroidManifest.xml` (omitting `REQUEST_INSTALL_PACKAGES` to maintain strict security posture and prevent Play Protect false positives).
   - Added 3 unit tests in `ShredderUnitTest` covering SemVer comparison edge cases (28 total passing unit tests).
 
 ### Changed

@@ -1,25 +1,19 @@
 package com.viruchith.shredder.updater
 
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.viruchith.shredder.ShredderPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
 /**
  * AppUpdateManager handles checking GitHub Releases API for app updates,
- * version comparisons, downloading release APKs, and triggering the system package installer.
+ * version comparisons, and launching web browser links for release downloads.
  */
 object AppUpdateManager {
 
@@ -56,6 +50,7 @@ object AppUpdateManager {
             val tagName = json.optString("tag_name", "").trim()
             val name = json.optString("name", tagName)
             val body = json.optString("body", "")
+            val htmlUrl = json.optString("html_url", "https://github.com/viruchith/AndroidShredder/releases/latest")
             val publishedAt = json.optString("published_at", "")
 
             val assets = json.optJSONArray("assets")
@@ -76,15 +71,12 @@ object AppUpdateManager {
                 }
             }
 
-            if (apkUrl.isNullOrBlank()) {
-                return@withContext UpdateCheckResult.Error("No APK asset found in latest GitHub release.")
-            }
-
             val release = GitHubRelease(
                 tagName = tagName,
                 name = name,
                 body = body,
-                apkUrl = apkUrl,
+                htmlUrl = htmlUrl,
+                apkUrl = apkUrl ?: htmlUrl,
                 apkSizeBytes = apkSize,
                 publishedAt = publishedAt
             )
@@ -132,60 +124,20 @@ object AppUpdateManager {
     }
 
     /**
-     * Triggers download of the release APK via System DownloadManager.
+     * Opens the GitHub Release page in the default web browser for safe downloading and installation.
      */
-    fun enqueueApkDownload(context: Context, release: GitHubRelease): Long {
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return -1L
-
-        val fileName = "Shredder_${release.tagName}.apk"
-        val destinationFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
-        if (destinationFile.exists()) {
-            destinationFile.delete()
-        }
-
-        val request = DownloadManager.Request(Uri.parse(release.apkUrl)).apply {
-            setTitle("Shredder Update ${release.tagName}")
-            setDescription("Downloading APK release...")
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationUri(Uri.fromFile(destinationFile))
-            setMimeType("application/vnd.android.package-archive")
-        }
-
-        return downloadManager.enqueue(request)
+    fun openReleasePageInBrowser(context: Context, release: GitHubRelease) {
+        val targetUrl = release.htmlUrl.ifBlank { "https://github.com/viruchith/AndroidShredder/releases/latest" }
+        openUrlInBrowser(context, targetUrl)
     }
 
-    /**
-     * Installs a downloaded APK file via FileProvider and system package installer.
-     */
-    fun installApk(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists()) return false
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(settingsIntent)
-                return false
+    fun openUrlInBrowser(context: Context, url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        }
-
-        val authority = "${context.packageName}.fileprovider"
-        val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
-
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        return try {
-            context.startActivity(installIntent)
-            true
+            context.startActivity(intent)
         } catch (_: Exception) {
-            false
         }
     }
 }

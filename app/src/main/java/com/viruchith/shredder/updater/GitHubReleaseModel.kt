@@ -7,6 +7,7 @@ data class GitHubRelease(
     val tagName: String,
     val name: String,
     val body: String,
+    val htmlUrl: String,
     val apkUrl: String,
     val apkSizeBytes: Long,
     val publishedAt: String

@@ -714,15 +714,8 @@ class MainActivity : FragmentActivity() {
                                             }
                                             Button(
                                                 onClick = {
-                                                    val downloadId = AppUpdateManager.enqueueApkDownload(context, release)
                                                     showAutoUpdateBanner = false
-                                                    if (downloadId != -1L) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Downloading ${release.tagName}... Check notifications.",
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    }
+                                                    AppUpdateManager.openReleasePageInBrowser(context, release)
                                                 }
                                             ) {
                                                 Text("Update")
