@@ -1,6 +1,6 @@
 # Shredder — Secure File Shredder & Free Space Wiper for Android
 
-[![Version](https://img.shields.io/badge/Version-1.7.0-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
+[![Version](https://img.shields.io/badge/Version-1.8.0-blue.svg)](https://github.com/viruchith/AndroidShredder/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%E2%80%9317%20(API%2024%E2%80%9337)-green.svg)](https://developer.android.com)
 [![Kotlin & Jetpack Compose](https://img.shields.io/badge/Built%20with-Kotlin%20%26%20Jetpack%20Compose-blueviolet.svg)](https://developer.android.com/jetpack/compose)
@@ -85,7 +85,7 @@ Because flash controllers use **Flash Translation Layers (FTL)**, **wear levelin
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
   ```
 - **Project Documentation**:
-  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.7.0`)
+  - [CHANGELOG.md](CHANGELOG.md) — Full version history and release notes (`v1.0` – `v1.8.0`)
   - [CURRENT_STATE.md](CURRENT_STATE.md) — Architecture, module responsibilities, and security assumptions
   - [EMULATOR_TESTING.md](EMULATOR_TESTING.md) — AVD profiles, API 29/30/37 quirks, virtual SD card setup, and E2E test checklists
   - [LICENSE](LICENSE) — MIT License

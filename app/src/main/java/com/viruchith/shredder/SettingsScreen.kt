@@ -104,6 +104,7 @@ fun SettingsScreen(
     val selectedAlgo by ShredderEngine.currentAlgorithmFlow.collectAsState()
     var showFreeSpaceConfirmDialog by remember { mutableStateOf(false) }
     var freeSpaceAckChecked by remember { mutableStateOf(false) }
+    var ackVolumeId by remember { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
     val context = LocalContext.current
     val volumeMonitor = remember(context) { StorageVolumeMonitor.getInstance(context) }
@@ -722,6 +723,7 @@ fun SettingsScreen(
                     }
 
                     freeSpaceAckChecked = false
+                    ackVolumeId = selectedVolume?.id
                     showFreeSpaceConfirmDialog = true
                 },
                 enabled = !isFreeSpaceWipeRunning,
@@ -758,6 +760,7 @@ fun SettingsScreen(
             if (showFreeSpaceConfirmDialog) {
                 val charging = isDeviceCharging(context)
                 val targetVol = selectedVolume
+                val isVolumeMatched = targetVol != null && targetVol.id == ackVolumeId
                 AlertDialog(
                     onDismissRequest = { showFreeSpaceConfirmDialog = false },
                     title = { Text("Confirm Free Space Wipe") },
@@ -775,8 +778,12 @@ fun SettingsScreen(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(
-                                    checked = freeSpaceAckChecked,
-                                    onCheckedChange = { freeSpaceAckChecked = it }
+                                    checked = freeSpaceAckChecked && isVolumeMatched,
+                                    onCheckedChange = { checked ->
+                                        if (isVolumeMatched) {
+                                            freeSpaceAckChecked = checked
+                                        }
+                                    }
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("I understand this only targets free space and may take significant time.")
@@ -785,9 +792,14 @@ fun SettingsScreen(
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = freeSpaceAckChecked,
+                            enabled = freeSpaceAckChecked && isVolumeMatched,
                             onClick = {
                                 showFreeSpaceConfirmDialog = false
+                                val currentVol = selectedVolume
+                                if (currentVol == null || currentVol.id != ackVolumeId) {
+                                    Toast.makeText(context, "Volume selection changed. Consent reset.", Toast.LENGTH_SHORT).show()
+                                    return@TextButton
+                                }
                                 val sessionId = ShredderEngine.newSessionId()
                                 val startIntent =
                                     Intent(context, ShredderService::class.java).apply {
@@ -799,26 +811,24 @@ fun SettingsScreen(
                                         putExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID, sessionId)
                                         putExtra(
                                             FreeSpaceWipeContract.EXTRA_TARGET_VOLUME_LABEL,
-                                            targetVol?.label ?: "Internal Storage"
+                                            currentVol.label
                                         )
-                                        if (targetVol != null) {
-                                            if (targetVol.accessMode == VolumeAccessMode.SAF_TREE &&
-                                                targetVol.safTreeUri != null
-                                            ) {
+                                        if (currentVol.accessMode == VolumeAccessMode.SAF_TREE &&
+                                            currentVol.safTreeUri != null
+                                        ) {
+                                            putExtra(
+                                                FreeSpaceWipeContract.EXTRA_TARGET_TREE_URI,
+                                                currentVol.safTreeUri.toString()
+                                            )
+                                        } else {
+                                            val dir = volumeMonitor.resolveDirectWipeDirectory(
+                                                currentVol
+                                            )
+                                            if (dir != null) {
                                                 putExtra(
-                                                    FreeSpaceWipeContract.EXTRA_TARGET_TREE_URI,
-                                                    targetVol.safTreeUri.toString()
+                                                    FreeSpaceWipeContract.EXTRA_TARGET_DIR_PATH,
+                                                    dir.absolutePath
                                                 )
-                                            } else {
-                                                val dir = volumeMonitor.resolveDirectWipeDirectory(
-                                                    targetVol
-                                                )
-                                                if (dir != null) {
-                                                    putExtra(
-                                                        FreeSpaceWipeContract.EXTRA_TARGET_DIR_PATH,
-                                                        dir.absolutePath
-                                                    )
-                                                }
                                             }
                                         }
                                     }

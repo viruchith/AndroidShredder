@@ -152,6 +152,16 @@ The app is built on a modern Android stack with a decoupled, state-driven Jetpac
     *   Omitted `REQUEST_INSTALL_PACKAGES` permission and `FileProvider` to maintain strict security posture and prevent Play Protect false positives.
     *   Expanded `ShredderUnitTest` to 28 passing unit tests (adding SemVer comparison tests).
     *   Bumped `versionCode` to `10` and `versionName` to `1.7.0`.
+13. **Static Analysis Audit & Comprehensive Reliability Hardening (v1.8.0)**:
+    *   Fixed 16 correctness, reliability, safety, and performance findings across the engine, service, SAF helper, volume monitor, settings, updater, and UI.
+    *   Over-write failure deletion protection: files are never deleted on failed overwrite passes or sync errors.
+    *   SAF directory safety: directory deletion is suppressed if cursor queries fail, load, or if remaining entries exist.
+    *   Unknown size & stream handling: unknown SAF sizes (`-1L`) or non-seekable streams return *Unsupported by provider*.
+    *   Main-thread offloading & IPC safety: target checking and background work moved to `Dispatchers.IO`; in-memory `StorageTargetRepository` prevents `TransactionTooLargeException`.
+    *   ThreadLocal buffer pooling (1MB), multi-pass PRNG pass indexing for distinct entropy per pass, and dedicated random entropy pass for free-space wipes.
+    *   Bound volume consent in Settings with automatic reset on volume changes/disconnection.
+    *   Adaptive completion Toast and notification feedback for full success, partial failures, and complete failures.
+    *   Bumped `versionCode` to `11` and `versionName` to `1.8.0`.
 
 ---
 

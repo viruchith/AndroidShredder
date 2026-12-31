@@ -236,17 +236,6 @@ object DestructiveOrchestrator {
     }
 
     /**
-     * Checks if a list of files contains any high-risk paths.
-     */
-    fun hasHighRiskPaths(
-        files: List<File>,
-        extraVolumeRoots: Collection<File> = emptyList(),
-        allowOverridable: Boolean = false
-    ): Boolean {
-        return files.any { isHighRiskPath(it, extraVolumeRoots, allowOverridable) }
-    }
-
-    /**
      * Checks if a list of StorageTargets contains any high-risk paths.
      */
     fun hasHighRiskTargets(

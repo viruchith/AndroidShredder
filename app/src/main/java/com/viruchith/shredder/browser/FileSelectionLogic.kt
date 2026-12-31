@@ -11,8 +11,7 @@ object FileSelectionLogic {
      * Toggles an item's selection state within a list of selected items.
      */
     fun <T> toggleSelection(selectedItems: List<T>, item: T): List<T> {
-        val selectedSet = selectedItems.toHashSet()
-        return if (selectedSet.contains(item)) {
+        return if (item in selectedItems) {
             selectedItems.filter { it != item }
         } else {
             selectedItems + item

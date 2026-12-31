@@ -6,7 +6,7 @@ import androidx.core.content.edit
 
 /**
  * ShredderPreferences manages storage and retrieval of application-specific configurations,
- * such as the selected shredding algorithm and customized buffer sizes.
+ * such as the selected shredding algorithm and safety flags.
  */
 class ShredderPreferences private constructor(context: Context) {
 
@@ -20,18 +20,8 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setSelectedAlgorithm(algorithm: ShredAlgorithm) {
-        prefs.edit(commit = true) {
+        prefs.edit {
             putString("selected_algorithm", algorithm.name)
-        }
-    }
-
-    fun getBufferSize(): Int {
-        return prefs.getInt("buffer_size", 1024 * 1024) // Default 1MB buffer
-    }
-
-    fun setBufferSize(size: Int) {
-        prefs.edit(commit = true) {
-            putInt("buffer_size", size)
         }
     }
 
@@ -40,7 +30,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setDeleteAfterShredEnabled(enabled: Boolean) {
-        prefs.edit(commit = true) {
+        prefs.edit {
             putBoolean(KEY_DELETE_AFTER_SHRED, enabled)
         }
     }
@@ -50,7 +40,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setAllowHighRiskOverrideEnabled(enabled: Boolean) {
-        prefs.edit(commit = true) {
+        prefs.edit {
             putBoolean(KEY_ALLOW_HIGH_RISK_OVERRIDE, enabled)
         }
     }
@@ -60,7 +50,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setAutoUpdateCheckEnabled(enabled: Boolean) {
-        prefs.edit(commit = true) {
+        prefs.edit {
             putBoolean(KEY_AUTO_UPDATE_CHECK, enabled)
         }
     }
@@ -70,7 +60,7 @@ class ShredderPreferences private constructor(context: Context) {
     }
 
     fun setLastUpdateCheckTime(time: Long) {
-        prefs.edit(commit = true) {
+        prefs.edit {
             putLong(KEY_LAST_UPDATE_CHECK_TIME, time)
         }
     }

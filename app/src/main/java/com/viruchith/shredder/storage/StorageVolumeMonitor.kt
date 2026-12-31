@@ -74,11 +74,16 @@ class StorageVolumeMonitor private constructor(private val appContext: Context) 
         }
     }
 
+    private var refreshJob: Job? = null
+
     fun refreshVolumes() {
-        scope.launch {
-            val updated = discoverVolumes()
-            _volumesFlow.value = updated
-            _reloadSignalFlow.value += 1L
+        synchronized(listenerLock) {
+            refreshJob?.cancel()
+            refreshJob = scope.launch {
+                val updated = discoverVolumes()
+                _volumesFlow.value = updated
+                _reloadSignalFlow.value += 1L
+            }
         }
     }
 

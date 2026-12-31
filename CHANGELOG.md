@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-06
+
+### Added
+- **Static Analysis Audit & Comprehensive Reliability Hardening**:
+  - **Overwrite Failure Protection**: Ensured `ShredderEngine` preserves files whenever any overwrite pass or file sync fails. Suppressed unlinking (`delete()`) and `deleteOnExit()` calls on failed overwrites.
+  - **SAF Directory Safety & Query Handling**: Updated `SafHelper.listChildrenDetailed` to check `DocumentsContract.EXTRA_LOADING` and handle query errors. Suppressed parent SAF folder deletion if children fail or if remaining items exist.
+  - **Unknown File Size & Stream Safety**: Handles unknown SAF document lengths (`-1L`) and non-seekable streams cleanly, reporting *Unsupported by provider* rather than claiming in-place completion without writing.
+  - **IPC Payload Safety**: Introduced in-memory `StorageTargetRepository` for passing target lists by `sessionId`, eliminating binder payload overflow (`TransactionTooLargeException`).
+  - **Main-Thread Offloading**: Offloaded target file existence checks, volume resolution, and initial size calculations to `Dispatchers.IO` inside `ShredderService`.
+  - **Busy Session Lock Safeguard**: Prevented rejected duplicate job requests from tearing down active foreground services or releasing wake locks.
+  - **Device Admin Factory Reset Gating**: Pre-validates active Device Admin permissions before initiating free-space fills during Nuclear Option factory resets, catching `IllegalStateException` alongside `SecurityException`.
+  - **PRNG Entropy & Buffer Pooling**: Incorporated `passIndex` into PRNG seeding so multi-pass random overwrites write distinct data per pass. Reused 1MB buffers per thread using `ThreadLocal` buffer pooling.
+  - **Target Selection Deduplication**: Deduplicated targets before execution so nested child files are not processed concurrently or twice with parent folders.
+  - **Volume Consent Binding**: Bound free-space wipe consent to specific volume IDs (`ackVolumeId`), clearing consent if target volumes change or disconnect.
+  - **Adaptive Result Feedback**: Toast and notification feedback now report item counts and distinguish between complete success, partial failures, and complete failure.
+  - **SemVer Pre-Release Tag Comparator**: Fixed pre-release tag precedence matching in `AppUpdateManager`.
+
+### Changed
+- Bumped `versionCode` to `11`, `versionName` to `1.8.0`, and `AboutScreen` fallback version to `1.8.0`.
+
 ## [1.7.0] - 2026-12-06
 
 ### Added

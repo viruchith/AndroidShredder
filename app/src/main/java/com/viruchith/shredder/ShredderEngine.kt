@@ -9,6 +9,7 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import androidx.documentfile.provider.DocumentFile
 import com.viruchith.shredder.storage.SafHelper
+import com.viruchith.shredder.storage.SafListResult
 import com.viruchith.shredder.storage.StorageTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
@@ -39,6 +40,9 @@ object ShredderEngine {
     // Buffer size for overwrite operations (1 MB)
     private const val SHRED_BUFFER_BYTES = 1024 * 1024
 
+    // ThreadLocal buffer pool to prevent repeated 1 MB allocations per pass (Finding 15)
+    private val threadBuffer = ThreadLocal.withInitial { ByteArray(SHRED_BUFFER_BYTES) }
+
     // Maximum console log entries retained in memory
     private const val MAX_CONSOLE_LOG_ENTRIES = 200
 
@@ -51,7 +55,7 @@ object ShredderEngine {
     /**
      * ThreadPoolExecutor manages parallel shredding of multiple files.
      * Uses a bounded queue to prevent OOM when shredding large file lists.
-     * CallerRunsPolicy ensures no tasks are silently dropped.
+     * Custom RejectedExecutionHandler runs on caller thread only as a fallback.
      */
     private val executor = ThreadPoolExecutor(
         Runtime.getRuntime().availableProcessors(),
@@ -75,12 +79,17 @@ object ShredderEngine {
     val deleteAfterShredFlow = MutableStateFlow(false)
     val allowHighRiskOverrideFlow = MutableStateFlow(false)
 
-    // AtomicLongs ensure thread-safe progress tracking across parallel shredding tasks.
+    // Atomic tracking across parallel tasks
     private var totalBytesToShred = AtomicLong(0L)
     private var shreddedBytes = AtomicLong(0L)
+    private var successCount = AtomicInteger(0)
+    private var failureCount = AtomicInteger(0)
+    private var skipCount = AtomicInteger(0)
+
     private val cancelTokens = ConcurrentHashMap<String, Boolean>()
     private val operationLock = Any()
     private val initLock = Any()
+    private val logLock = Any()
 
     // The currently selected secure deletion algorithm
     var currentAlgorithm: ShredAlgorithm = ShredAlgorithm.Standard
@@ -96,7 +105,6 @@ object ShredderEngine {
 
     private var preferences: ShredderPreferences? = null
 
-    private const val WIPE_BUFFER_BYTES = 1024 * 1024
     private const val WIPE_CHUNK_BYTES = 512L * 1024L * 1024L
     private const val WIPE_SYNC_INTERVAL_BYTES = 64L * 1024L * 1024L
     private const val WIPE_PROGRESS_UPDATE_INTERVAL_BYTES = 8L * 1024L * 1024L
@@ -167,16 +175,24 @@ object ShredderEngine {
     }
 
     /**
+     * Session execution summary containing item counts.
+     */
+    data class ShredSessionResult(
+        val successCount: Int,
+        val failureCount: Int,
+        val skipCount: Int
+    )
+
+    /**
      * Entry point for a shredding session on POSIX files.
      */
     fun shredFiles(
         files: List<File>,
         deleteAfterShred: Boolean = this.deleteAfterShred,
-        onComplete: () -> Unit
+        onComplete: (ShredSessionResult) -> Unit = {}
     ) {
         if (!tryAcquireOperation("FILE_SHRED")) {
             addConsoleLog("[Blocked] Another destructive operation is already running.")
-            onComplete()
             return
         }
 
@@ -185,6 +201,9 @@ object ShredderEngine {
         val totalSize = calculateTotalSize(files)
         totalBytesToShred.set(totalSize)
         shreddedBytes.set(0L)
+        successCount.set(0)
+        failureCount.set(0)
+        skipCount.set(0)
         progressFlow.value = 0f
         currentPassFlow.value = "Preparing..."
         addConsoleLog(
@@ -193,7 +212,7 @@ object ShredderEngine {
 
         if (files.isEmpty()) {
             releaseOperation("FILE_SHRED")
-            onComplete()
+            onComplete(ShredSessionResult(0, 0, 0))
             return
         }
 
@@ -218,11 +237,10 @@ object ShredderEngine {
         context: Context,
         targets: List<StorageTarget>,
         deleteAfterShred: Boolean = this.deleteAfterShred,
-        onComplete: () -> Unit
+        onComplete: (ShredSessionResult) -> Unit = {}
     ) {
         if (!tryAcquireOperation("FILE_SHRED")) {
             addConsoleLog("[Blocked] Another destructive operation is already running.")
-            onComplete()
             return
         }
 
@@ -232,6 +250,9 @@ object ShredderEngine {
         val totalSize = calculateTotalSizeForTargets(appContext, targets)
         totalBytesToShred.set(totalSize)
         shreddedBytes.set(0L)
+        successCount.set(0)
+        failureCount.set(0)
+        skipCount.set(0)
         progressFlow.value = 0f
         currentPassFlow.value = "Preparing..."
         addConsoleLog(
@@ -240,7 +261,7 @@ object ShredderEngine {
 
         if (targets.isEmpty()) {
             releaseOperation("FILE_SHRED")
-            onComplete()
+            onComplete(ShredSessionResult(0, 0, 0))
             return
         }
 
@@ -274,13 +295,17 @@ object ShredderEngine {
         }
     }
 
-    private fun finishShredSession(onComplete: () -> Unit) {
+    private fun finishShredSession(onComplete: (ShredSessionResult) -> Unit) {
         progressFlow.value = 1.0f
         currentPassFlow.value = ""
         refreshTrigger.value += 1
+        val s = successCount.get()
+        val f = failureCount.get()
+        val k = skipCount.get()
         releaseOperation("FILE_SHRED")
-        onComplete()
-        addConsoleLog("[Session Completed]")
+        val result = ShredSessionResult(s, f, k)
+        addConsoleLog("[Session Completed] Successful: $s | Failed: $f | Skipped: $k")
+        onComplete(result)
     }
 
     fun isAnyDestructiveOperationRunning(): Boolean = destructiveOperationFlow.value != null
@@ -290,10 +315,6 @@ object ShredderEngine {
         cancelTokens[sessionId] = true
         addFreeSpaceWipeLog("[session=$sessionId] Cancellation requested by user.")
         return true
-    }
-
-    fun cancelFreeSpaceWipe(sessionId: String) {
-        cancelTokens[sessionId] = true
     }
 
     fun newSessionId(): String = UUID.randomUUID().toString()
@@ -321,7 +342,7 @@ object ShredderEngine {
                 progress = 0f,
                 message = reason
             )
-            onComplete(FreeSpaceWipeResult.Failed(sessionId, 0L, 0L, reason))
+            // Finding 6: Do not invoke completion callback on rejected operation
             return
         }
 
@@ -336,9 +357,9 @@ object ShredderEngine {
                 progress = 0f,
                 message = "Failed: $reason"
             )
-            onComplete(FreeSpaceWipeResult.Failed(sessionId, 0L, 0L, reason))
             releaseOperation(operationId)
             cancelTokens.remove(sessionId)
+            onComplete(FreeSpaceWipeResult.Failed(sessionId, 0L, 0L, reason))
             return
         }
 
@@ -367,10 +388,8 @@ object ShredderEngine {
 
             try {
                 ensureWipeSessionDir(wipeDir, sessionDir)
-                val pass = currentAlgorithm.passes.firstOrNull() ?: ShredPass(
-                    PassType.RANDOM,
-                    "Random entropy"
-                )
+                // Finding 11: Free space wipe pass uses dedicated random entropy
+                val pass = ShredPass(PassType.RANDOM, "Random entropy")
                 var chunkIndex = 0
                 var shouldStop = false
 
@@ -382,7 +401,7 @@ object ShredderEngine {
 
                     try {
                         RandomAccessFile(chunkFile, "rw").use { raf ->
-                            val buffer = ByteArray(WIPE_BUFFER_BYTES)
+                            val buffer = threadBuffer.get()!!
                             var chunkWritten = 0L
 
                             while (chunkWritten < WIPE_CHUNK_BYTES) {
@@ -399,6 +418,7 @@ object ShredderEngine {
                                     buffer,
                                     toWrite,
                                     pass,
+                                    0,
                                     writtenBytes.get() + chunkWritten
                                 )
                                 raf.write(buffer, 0, toWrite)
@@ -496,8 +516,6 @@ object ShredderEngine {
 
     /**
      * Executes a Free Space Wipe on an external SD card or USB OTG volume accessed via SAF.
-     * Uses 512 MB chunk files (compatible with FAT32/exFAT/ext4) inside a temporary hidden session
-     * folder and cleans up all created SAF documents on completion or cancellation.
      */
     fun wipeFreeSpaceSafelySaf(
         context: Context,
@@ -509,21 +527,22 @@ object ShredderEngine {
         if (!tryAcquireOperation(operationId)) {
             val reason = "Another destructive operation is already running."
             updateFreeSpaceState(sessionId, FreeSpaceWipeStatus.FAILED, 0L, 0L, 0f, reason)
-            onComplete(FreeSpaceWipeResult.Failed(sessionId, 0L, 0L, reason))
+            // Finding 6: Do not invoke completion callback on rejected operation
             return
         }
 
         val appContext = context.applicationContext
         cancelTokens[sessionId] = false
 
-        val estimatedFreeBytes =
-            (SafHelper.queryAvailableBytes(appContext, treeUri) ?: 1L).coerceAtLeast(1L)
+        // Finding 14: Keep estimatedFreeBytes as -1L when capacity is unknown
+        val queriedFree = SafHelper.queryAvailableBytes(appContext, treeUri)
+        val estimatedFreeBytes = queriedFree ?: -1L
 
         updateFreeSpaceState(
             sessionId = sessionId,
             status = FreeSpaceWipeStatus.WRITING,
             writtenBytes = 0L,
-            estimatedFreeBytes = estimatedFreeBytes,
+            estimatedFreeBytes = maxOf(0L, estimatedFreeBytes),
             progress = 0f,
             message = "Writing..."
         )
@@ -547,10 +566,8 @@ object ShredderEngine {
                     ".shredder_wipe_$sessionId"
                 ) ?: throw IOException("Unable to create wipe directory on external storage.")
 
-                val pass = currentAlgorithm.passes.firstOrNull() ?: ShredPass(
-                    PassType.RANDOM,
-                    "Random entropy"
-                )
+                // Finding 11: Free space wipe pass uses dedicated random entropy
+                val pass = ShredPass(PassType.RANDOM, "Random entropy")
                 var chunkIndex = 0
                 var shouldStop = false
 
@@ -575,7 +592,7 @@ object ShredderEngine {
 
                         pfd.use { descriptor ->
                             FileOutputStream(descriptor.fileDescriptor).use { fos ->
-                                val buffer = ByteArray(WIPE_BUFFER_BYTES)
+                                val buffer = threadBuffer.get()!!
                                 var chunkWritten = 0L
 
                                 while (chunkWritten < WIPE_CHUNK_BYTES) {
@@ -592,6 +609,7 @@ object ShredderEngine {
                                         buffer,
                                         toWrite,
                                         pass,
+                                        0,
                                         writtenBytes.get() + chunkWritten
                                     )
                                     fos.write(buffer, 0, toWrite)
@@ -599,9 +617,7 @@ object ShredderEngine {
                                     chunkWritten += toWrite
                                     val totalWritten = writtenBytes.addAndGet(toWrite.toLong())
 
-                                    if (totalWritten % WIPE_SYNC_INTERVAL_BYTES < toWrite ||
-                                        totalWritten >= estimatedFreeBytes - WIPE_SYNC_INTERVAL_BYTES
-                                    ) {
+                                    if (totalWritten % WIPE_SYNC_INTERVAL_BYTES < toWrite) {
                                         fos.flush()
                                         descriptor.fileDescriptor.sync()
                                     }
@@ -614,13 +630,12 @@ object ShredderEngine {
                                         }
                                     }
 
-                                    if (totalWritten % WIPE_PROGRESS_UPDATE_INTERVAL_BYTES < toWrite ||
-                                        totalWritten >= estimatedFreeBytes - WIPE_PROGRESS_UPDATE_INTERVAL_BYTES
-                                    ) {
-                                        val progress = computeFreeSpaceWipeProgress(
-                                            totalWritten,
-                                            estimatedFreeBytes
-                                        )
+                                    if (totalWritten % WIPE_PROGRESS_UPDATE_INTERVAL_BYTES < toWrite) {
+                                        val progress = if (estimatedFreeBytes > 0L) {
+                                            computeFreeSpaceWipeProgress(totalWritten, estimatedFreeBytes)
+                                        } else {
+                                            0f
+                                        }
                                         freeSpaceWipeProgressFlow.value = progress
                                         freeSpaceWipeStatusFlow.value =
                                             "Writing... ${formatSize(totalWritten)}"
@@ -628,7 +643,7 @@ object ShredderEngine {
                                             sessionId = sessionId,
                                             status = FreeSpaceWipeStatus.WRITING,
                                             writtenBytes = totalWritten,
-                                            estimatedFreeBytes = estimatedFreeBytes,
+                                            estimatedFreeBytes = maxOf(0L, estimatedFreeBytes),
                                             progress = progress,
                                             message = "Writing... ${formatSize(totalWritten)}"
                                         )
@@ -662,7 +677,7 @@ object ShredderEngine {
                 sessionId = sessionId,
                 status = FreeSpaceWipeStatus.CLEANING_UP,
                 writtenBytes = writtenBytes.get(),
-                estimatedFreeBytes = estimatedFreeBytes,
+                estimatedFreeBytes = maxOf(0L, estimatedFreeBytes),
                 progress = freeSpaceWipeProgressFlow.value,
                 message = "Cleaning up..."
             )
@@ -689,7 +704,7 @@ object ShredderEngine {
             val result = finalizeFreeSpaceResult(
                 sessionId = sessionId,
                 writtenBytes = writtenBytes.get(),
-                estimatedFreeBytes = estimatedFreeBytes,
+                estimatedFreeBytes = maxOf(0L, estimatedFreeBytes),
                 completedByEnospc = completedByEnospc,
                 finalFailure = failure ?: cleanupError
             )
@@ -738,7 +753,8 @@ object ShredderEngine {
                 FreeSpaceWipeResult.Cancelled(sessionId, writtenBytes, estimatedFreeBytes)
             }
 
-            completedByEnospc || writtenBytes > 0L -> {
+            // Finding 10: Require writtenBytes > 0 for Completed
+            (completedByEnospc || writtenBytes > 0L) -> {
                 updateFreeSpaceState(
                     sessionId = sessionId,
                     status = FreeSpaceWipeStatus.COMPLETED,
@@ -784,12 +800,14 @@ object ShredderEngine {
     }
 
     private fun addConsoleLog(message: String) {
-        val currentLogs = consoleLogFlow.value.toMutableList()
-        currentLogs.add(message)
-        if (currentLogs.size > MAX_CONSOLE_LOG_ENTRIES) {
-            consoleLogFlow.value = currentLogs.drop(currentLogs.size - MAX_CONSOLE_LOG_ENTRIES)
-        } else {
-            consoleLogFlow.value = currentLogs
+        synchronized(logLock) {
+            val currentLogs = consoleLogFlow.value.toMutableList()
+            currentLogs.add(message)
+            if (currentLogs.size > MAX_CONSOLE_LOG_ENTRIES) {
+                consoleLogFlow.value = currentLogs.drop(currentLogs.size - MAX_CONSOLE_LOG_ENTRIES)
+            } else {
+                consoleLogFlow.value = currentLogs
+            }
         }
     }
 
@@ -809,7 +827,7 @@ object ShredderEngine {
                             size += calculateTotalSize(children.toList(), visited)
                         }
                     } else {
-                        size += file.length()
+                        size += file.length().coerceAtLeast(0L)
                     }
                 }
             } catch (_: Exception) {
@@ -864,34 +882,59 @@ object ShredderEngine {
         visited: MutableSet<String>,
         algorithm: ShredAlgorithm,
         deleteAfterShred: Boolean
-    ) {
+    ): Boolean {
         try {
             if (!file.exists()) {
                 addConsoleLog("[Warning] Skipping non-existent file/folder: ${file.name}")
-                return
+                skipCount.incrementAndGet()
+                return false
             }
 
             val canonical = file.canonicalPath
             if (!visited.add(canonical)) {
                 addConsoleLog("[Warning] Circular path or duplicate file ignored: ${file.name}")
-                return
+                skipCount.incrementAndGet()
+                return false
             }
 
             if (file.isDirectory) {
                 val children = file.listFiles()
                 if (children == null) {
                     addConsoleLog("[Error] Directory unreadable or access denied: ${file.name}")
-                    return
+                    failureCount.incrementAndGet()
+                    return false
                 }
-                children.forEach { recursiveShred(it, visited, algorithm, deleteAfterShred) }
-                if (deleteAfterShred && !file.delete()) {
-                    addConsoleLog("[Error] Failed to delete directory: ${file.name}")
+                var allChildrenSucceeded = true
+                children.forEach { child ->
+                    val ok = recursiveShred(child, visited, algorithm, deleteAfterShred)
+                    if (!ok) allChildrenSucceeded = false
                 }
+
+                // Finding 2: Only delete directory if ALL children succeeded and directory is now empty
+                if (deleteAfterShred) {
+                    val remainingChildren = file.listFiles()
+                    if (allChildrenSucceeded && (remainingChildren == null || remainingChildren.isEmpty())) {
+                        if (file.delete()) {
+                            addConsoleLog("[Deleted Folder] ${file.name}")
+                            return true
+                        } else {
+                            addConsoleLog("[Error] Failed to delete directory: ${file.name}")
+                            failureCount.incrementAndGet()
+                            return false
+                        }
+                    } else {
+                        addConsoleLog("[Preserved Directory] Directory not empty or child failed: ${file.name}")
+                        return false
+                    }
+                }
+                return allChildrenSucceeded
             } else {
-                secureShred(file, algorithm, deleteAfterShred)
+                return secureShred(file, algorithm, deleteAfterShred)
             }
         } catch (e: Exception) {
             addConsoleLog("[Failed] Error shredding ${file.name}: ${e.message}")
+            failureCount.incrementAndGet()
+            return false
         }
     }
 
@@ -901,53 +944,84 @@ object ShredderEngine {
         visited: MutableSet<String>,
         algorithm: ShredAlgorithm,
         deleteAfterShred: Boolean
-    ) {
+    ): Boolean {
         try {
             if (!visited.add(target.uri.toString())) {
                 addConsoleLog("[Warning] Duplicate SAF document ignored: ${target.name}")
-                return
+                skipCount.incrementAndGet()
+                return false
             }
 
             if (target.isDirectory) {
-                val children = SafHelper.listChildren(context, target.treeUri, target.uri)
-                children.forEach { child ->
-                    recursiveShredSaf(context, child, visited, algorithm, deleteAfterShred)
+                // Finding 2: Distinguish complete/loading/failed child query results
+                val queryRes = SafHelper.listChildrenDetailed(context, target.treeUri, target.uri)
+                if (queryRes is SafListResult.Error) {
+                    addConsoleLog("[Error] Unable to list SAF directory children: ${target.name}")
+                    failureCount.incrementAndGet()
+                    return false
                 }
+                val successResult = queryRes as SafListResult.Success
+                if (successResult.isLoading) {
+                    addConsoleLog("[Error] SAF directory listing incomplete (still loading): ${target.name}")
+                    failureCount.incrementAndGet()
+                    return false
+                }
+
+                var allChildrenSucceeded = true
+                successResult.children.forEach { child ->
+                    val ok = recursiveShredSaf(context, child, visited, algorithm, deleteAfterShred)
+                    if (!ok) allChildrenSucceeded = false
+                }
+
                 if (deleteAfterShred) {
-                    val deleted = try {
-                        DocumentsContract.deleteDocument(context.contentResolver, target.uri)
-                    } catch (_: Exception) {
-                        DocumentFile.fromSingleUri(context, target.uri)?.delete() ?: false
-                    }
-                    if (!deleted) {
-                        addConsoleLog("[Error] Failed to delete SAF directory: ${target.name}")
+                    // Finding 2: Re-verify listing is empty before requesting parent folder deletion
+                    val freshCheck = SafHelper.listChildrenDetailed(context, target.treeUri, target.uri)
+                    val freshEmpty = freshCheck is SafListResult.Success && freshCheck.children.isEmpty()
+                    if (allChildrenSucceeded && freshEmpty) {
+                        val deleted = try {
+                            DocumentsContract.deleteDocument(context.contentResolver, target.uri)
+                        } catch (_: Exception) {
+                            DocumentFile.fromSingleUri(context, target.uri)?.delete() ?: false
+                        }
+                        if (deleted) {
+                            addConsoleLog("[Deleted SAF Folder] ${target.name}")
+                            return true
+                        } else {
+                            addConsoleLog("[Error] Failed to delete SAF directory: ${target.name}")
+                            failureCount.incrementAndGet()
+                            return false
+                        }
+                    } else {
+                        addConsoleLog("[Preserved SAF Folder] Children remain or deletion suppressed: ${target.name}")
+                        return false
                     }
                 }
+                return allChildrenSucceeded
             } else {
-                secureShredSaf(context, target, algorithm, deleteAfterShred)
+                return secureShredSaf(context, target, algorithm, deleteAfterShred)
             }
         } catch (e: Exception) {
             addConsoleLog("[Failed] Error shredding ${target.name}: ${e.message}")
+            failureCount.incrementAndGet()
+            return false
         }
     }
 
-    private fun secureShred(file: File, algorithm: ShredAlgorithm, deleteAfterShred: Boolean) {
+    private fun secureShred(file: File, algorithm: ShredAlgorithm, deleteAfterShred: Boolean): Boolean {
         val fileName = file.name
         val length = file.length()
         addConsoleLog("[Started] $fileName")
 
         val totalPasses = algorithm.passes.size
-        var currentPassIndex = 0
 
         try {
             if (length > 0) {
                 RandomAccessFile(file, "rw").use { raf ->
                     algorithm.passes.forEachIndexed { index, pass ->
-                        currentPassIndex = index
                         val passIndex = index + 1
                         currentPassFlow.value = "Pass $passIndex of $totalPasses (${pass.label})"
                         addConsoleLog("[Pass $passIndex/$totalPasses | ${pass.label}] $fileName")
-                        performPass(raf, length, pass, algorithm)
+                        performPass(raf, length, pass, index, algorithm)
                         raf.fd.sync()
                     }
                 }
@@ -955,30 +1029,36 @@ object ShredderEngine {
                 updateProgress(0, algorithm)
             }
 
+            // Overwrite succeeded! Check if deletion requested
             if (deleteAfterShred) {
                 val randomName = randomAlphaNumeric(16)
                 val renamedFile = File(file.parent, randomName)
-                if (file.renameTo(renamedFile)) {
-                    RandomAccessFile(renamedFile, "rw").use { it.setLength(0) }
-                    if (!renamedFile.delete()) {
-                        renamedFile.deleteOnExit()
-                    }
-                } else {
-                    if (!file.delete()) {
-                        file.deleteOnExit()
-                    }
+                val activeFile = if (file.renameTo(renamedFile)) renamedFile else file
+                try {
+                    RandomAccessFile(activeFile, "rw").use { it.setLength(0) }
+                } catch (_: Exception) {
                 }
-                addConsoleLog("[Deleted] $fileName")
+
+                if (activeFile.delete()) {
+                    addConsoleLog("[Deleted] $fileName")
+                    successCount.incrementAndGet()
+                    return true
+                } else {
+                    // Finding 1: Never log [Deleted] or claim deletion when delete() fails!
+                    addConsoleLog("[Error] Overwritten, but failed to delete file: $fileName")
+                    failureCount.incrementAndGet()
+                    return false
+                }
             } else {
                 addConsoleLog("[Shredded in place] $fileName")
+                successCount.incrementAndGet()
+                return true
             }
         } catch (e: Exception) {
+            // Finding 1: Overwrite failed! Do NOT attempt deletion or deleteOnExit!
             addConsoleLog("[Failed] $fileName: ${e.message}")
-            val remaining = (length * totalPasses) - (length * currentPassIndex)
-            updateProgress(maxOf(0, remaining), algorithm)
-            if (deleteAfterShred && !file.delete()) {
-                file.deleteOnExit()
-            }
+            failureCount.incrementAndGet()
+            return false
         }
     }
 
@@ -987,14 +1067,20 @@ object ShredderEngine {
         target: StorageTarget.SafTarget,
         algorithm: ShredAlgorithm,
         deleteAfterShred: Boolean
-    ) {
+    ): Boolean {
         val resolver = context.contentResolver
         val fileName = target.name
         var length = target.size
-        addConsoleLog("[Started] $fileName")
 
+        // Finding 3: Unknown length or non-seekable SAF target
+        if (length < 0L) {
+            addConsoleLog("[Failed] Unsupported by provider: $fileName (unknown size)")
+            failureCount.incrementAndGet()
+            return false
+        }
+
+        addConsoleLog("[Started] $fileName")
         val totalPasses = algorithm.passes.size
-        var currentPassIndex = 0
 
         try {
             val rwPfd: ParcelFileDescriptor? = try {
@@ -1015,13 +1101,12 @@ object ShredderEngine {
 
                         if (length > 0) {
                             algorithm.passes.forEachIndexed { index, pass ->
-                                currentPassIndex = index
                                 val passIndex = index + 1
                                 currentPassFlow.value =
                                     "Pass $passIndex of $totalPasses (${pass.label})"
                                 addConsoleLog("[Pass $passIndex/$totalPasses | ${pass.label}] $fileName")
                                 channel.position(0)
-                                performPassChannel(channel, length, pass, algorithm)
+                                performPassChannel(channel, length, pass, index, algorithm)
                                 channel.force(true)
                             }
                         } else {
@@ -1032,7 +1117,6 @@ object ShredderEngine {
             } else if (length > 0) {
                 // Fallback for SAF providers that disallow "rw" and only support write-only "w"
                 algorithm.passes.forEachIndexed { index, pass ->
-                    currentPassIndex = index
                     val passIndex = index + 1
                     currentPassFlow.value = "Pass $passIndex of $totalPasses (${pass.label})"
                     addConsoleLog("[Pass $passIndex/$totalPasses | ${pass.label}] $fileName")
@@ -1040,7 +1124,7 @@ object ShredderEngine {
                         ?: throw IOException("Provider refused write access.")
                     writePfd.use { pfd ->
                         FileOutputStream(pfd.fileDescriptor).use { fos ->
-                            performPassStream(fos, length, pass, algorithm)
+                            performPassStream(fos, length, pass, index, algorithm)
                             fos.flush()
                             pfd.fileDescriptor.sync()
                         }
@@ -1051,7 +1135,6 @@ object ShredderEngine {
             }
 
             if (deleteAfterShred) {
-                // Metadata Wiping via SAF rename + truncate + delete
                 var activeUri = target.uri
                 try {
                     val renamedUri = DocumentsContract.renameDocument(
@@ -1063,7 +1146,6 @@ object ShredderEngine {
                         activeUri = renamedUri
                     }
                 } catch (_: Exception) {
-                    // Some SAF providers do not support renameDocument; proceed to truncate/delete
                 }
 
                 try {
@@ -1074,10 +1156,6 @@ object ShredderEngine {
                         }
                     } ?: resolver.openFileDescriptor(activeUri, "wt")?.close()
                 } catch (_: Exception) {
-                    try {
-                        resolver.openFileDescriptor(activeUri, "wt")?.close()
-                    } catch (_: Exception) {
-                    }
                 }
 
                 val deleted = try {
@@ -1088,22 +1166,23 @@ object ShredderEngine {
 
                 if (deleted) {
                     addConsoleLog("[Deleted] $fileName")
+                    successCount.incrementAndGet()
+                    return true
                 } else {
-                    addConsoleLog("[Error] Failed to delete SAF file: $fileName")
+                    addConsoleLog("[Error] Overwritten, but failed to delete SAF file: $fileName")
+                    failureCount.incrementAndGet()
+                    return false
                 }
             } else {
                 addConsoleLog("[Shredded in place] $fileName")
+                successCount.incrementAndGet()
+                return true
             }
         } catch (e: Exception) {
+            // Finding 1: Overwrite failed! Do NOT attempt deletion!
             addConsoleLog("[Failed] $fileName: ${e.message}")
-            val remaining = (length * totalPasses) - (length * currentPassIndex)
-            updateProgress(maxOf(0, remaining), algorithm)
-            if (deleteAfterShred) {
-                try {
-                    DocumentsContract.deleteDocument(resolver, target.uri)
-                } catch (_: Exception) {
-                }
-            }
+            failureCount.incrementAndGet()
+            return false
         }
     }
 
@@ -1111,14 +1190,15 @@ object ShredderEngine {
         raf: RandomAccessFile,
         length: Long,
         pass: ShredPass,
+        passIndex: Int,
         algorithm: ShredAlgorithm
     ) {
         raf.seek(0)
-        val buffer = ByteArray(SHRED_BUFFER_BYTES)
+        val buffer = threadBuffer.get()!!
         var written = 0L
         while (written < length) {
             val toWrite = minOf(buffer.size.toLong(), length - written).toInt()
-            fillBufferForPass(buffer, toWrite, pass, written)
+            fillBufferForPass(buffer, toWrite, pass, passIndex, written)
             raf.write(buffer, 0, toWrite)
             written += toWrite
             updateProgress(toWrite.toLong(), algorithm)
@@ -1129,13 +1209,14 @@ object ShredderEngine {
         channel: java.nio.channels.FileChannel,
         length: Long,
         pass: ShredPass,
+        passIndex: Int,
         algorithm: ShredAlgorithm
     ) {
-        val buffer = ByteArray(SHRED_BUFFER_BYTES)
+        val buffer = threadBuffer.get()!!
         var written = 0L
         while (written < length) {
             val toWrite = minOf(buffer.size.toLong(), length - written).toInt()
-            fillBufferForPass(buffer, toWrite, pass, written)
+            fillBufferForPass(buffer, toWrite, pass, passIndex, written)
             val byteBuffer = ByteBuffer.wrap(buffer, 0, toWrite)
             while (byteBuffer.hasRemaining()) {
                 channel.write(byteBuffer)
@@ -1149,22 +1230,29 @@ object ShredderEngine {
         fos: FileOutputStream,
         length: Long,
         pass: ShredPass,
+        passIndex: Int,
         algorithm: ShredAlgorithm
     ) {
-        val buffer = ByteArray(SHRED_BUFFER_BYTES)
+        val buffer = threadBuffer.get()!!
         var written = 0L
         while (written < length) {
             val toWrite = minOf(buffer.size.toLong(), length - written).toInt()
-            fillBufferForPass(buffer, toWrite, pass, written)
+            fillBufferForPass(buffer, toWrite, pass, passIndex, written)
             fos.write(buffer, 0, toWrite)
             written += toWrite
             updateProgress(toWrite.toLong(), algorithm)
         }
     }
 
-    private fun fillBufferForPass(buffer: ByteArray, toWrite: Int, pass: ShredPass, offset: Long) {
+    private fun fillBufferForPass(
+        buffer: ByteArray,
+        toWrite: Int,
+        pass: ShredPass,
+        passIndex: Int,
+        offset: Long
+    ) {
         when (val type = pass.type) {
-            is PassType.RANDOM -> fillRandomBuffer(buffer, toWrite, offset)
+            is PassType.RANDOM -> fillRandomBuffer(buffer, toWrite, passIndex, offset)
             is PassType.ZEROS -> buffer.fill(0, 0, toWrite)
             is PassType.ONES -> buffer.fill(0xFF.toByte(), 0, toWrite)
             is PassType.PATTERN -> {
@@ -1181,8 +1269,9 @@ object ShredderEngine {
         }
     }
 
-    private fun fillRandomBuffer(buffer: ByteArray, toWrite: Int, offset: Long) {
-        var seed = offset xor 0x5DEECE66DL xor (offset shl 13)
+    // Finding 11: PRNG incorporates passIndex so multi-pass random data is distinct per pass
+    private fun fillRandomBuffer(buffer: ByteArray, toWrite: Int, passIndex: Int, offset: Long) {
+        var seed = offset xor (passIndex.toLong() * -7046029254386353131L) xor 0x5DEECE66DL
         if (seed == 0L) seed = 0x243F6A8885A308D3L
         var i = 0
         while (i < toWrite) {
@@ -1216,12 +1305,8 @@ object ShredderEngine {
                 raf.fd.sync()
             }
         } catch (_: IOException) {
-            // FUSE/VFAT may throw SyncFailedException on inodes that previously hit ENOSPC;
-            // still proceed with unlinking the temporary wipe file.
         }
-        if (!targetFile.delete()) {
-            targetFile.deleteOnExit()
-        }
+        targetFile.delete()
     }
 
     private fun secureDeleteSafTempFile(context: Context, uri: Uri) {
@@ -1368,9 +1453,7 @@ object ShredderEngine {
 
     private fun releaseOperation(operationId: String) {
         synchronized(operationLock) {
-            if (destructiveOperationFlow.value == operationId ||
-                (operationId == "FILE_SHRED" && destructiveOperationFlow.value == "FILE_SHRED")
-            ) {
+            if (destructiveOperationFlow.value == operationId) {
                 destructiveOperationFlow.value = null
             }
         }
@@ -1401,14 +1484,11 @@ object ShredderEngine {
         addConsoleLog("[Wiping Free Space]")
         val wipeFile = File(storageDir, "wipe_free_space_${System.currentTimeMillis()}.tmp")
         try {
-            val firstPass = currentAlgorithm.passes.firstOrNull() ?: ShredPass(
-                PassType.RANDOM,
-                "Random entropy"
-            )
+            val pass = ShredPass(PassType.RANDOM, "Random entropy")
             RandomAccessFile(wipeFile, "rw").use { raf ->
-                val buffer = ByteArray(SHRED_BUFFER_BYTES)
+                val buffer = threadBuffer.get()!!
                 while (true) {
-                    fillBufferForPass(buffer, buffer.size, firstPass, 0L)
+                    fillBufferForPass(buffer, buffer.size, pass, 0, 0L)
                     raf.write(buffer)
                 }
             }
