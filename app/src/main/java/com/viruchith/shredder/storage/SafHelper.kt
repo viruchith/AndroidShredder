@@ -7,6 +7,18 @@ import android.system.Os
 import androidx.documentfile.provider.DocumentFile
 
 /**
+ * Result wrapper for SAF children query operations.
+ */
+sealed class SafListResult {
+    data class Success(
+        val children: List<StorageTarget.SafTarget>,
+        val isLoading: Boolean = false
+    ) : SafListResult()
+
+    data class Error(val throwable: Throwable) : SafListResult()
+}
+
+/**
  * Fast, cursor-based Storage Access Framework (SAF) helper utilities for listing,
  * sizing, counting, and resolving external SD card / USB OTG document trees.
  */
@@ -79,18 +91,18 @@ object SafHelper {
         }
     }
 
-    fun listChildren(
+    fun listChildrenDetailed(
         context: Context,
         treeUri: Uri,
         parentDocumentUri: Uri
-    ): List<StorageTarget.SafTarget> {
+    ): SafListResult {
         val parentDocId = try {
             DocumentsContract.getDocumentId(parentDocumentUri)
         } catch (_: Exception) {
             try {
                 DocumentsContract.getTreeDocumentId(treeUri)
-            } catch (_: Exception) {
-                return emptyList()
+            } catch (e: Exception) {
+                return SafListResult.Error(e)
             }
         }
 
@@ -98,26 +110,33 @@ object SafHelper {
         val results = mutableListOf<StorageTarget.SafTarget>()
 
         try {
-            context.contentResolver.query(childrenUri, CHILD_PROJECTION, null, null, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val resolver = context.contentResolver
+            val cursor = resolver.query(childrenUri, CHILD_PROJECTION, null, null, null)
+                ?: return SafListResult.Error(IllegalStateException("Query returned null cursor"))
 
-                while (cursor.moveToNext()) {
+            cursor.use { c ->
+                val isLoading = c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) ?: false
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (c.moveToNext()) {
                     if (idIdx < 0) continue
-                    val docId = cursor.getString(idIdx) ?: continue
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: docId else docId
-                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    val docId = c.getString(idIdx) ?: continue
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) ?: docId else docId
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
                     val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    val size = if (!isDir && sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        cursor.getLong(sizeIdx).coerceAtLeast(0L)
-                    } else {
+                    val size = if (isDir) {
                         0L
+                    } else if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        c.getLong(sizeIdx).coerceAtLeast(0L)
+                    } else {
+                        -1L // Unknown size (Finding 3: distinguish unknown size from explicit 0L)
                     }
-                    val lastMod = if (modIdx >= 0 && !cursor.isNull(modIdx)) {
-                        cursor.getLong(modIdx).coerceAtLeast(0L)
+                    val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) {
+                        c.getLong(modIdx).coerceAtLeast(0L)
                     } else {
                         0L
                     }
@@ -133,30 +152,45 @@ object SafHelper {
                         )
                     )
                 }
+                return SafListResult.Success(results, isLoading)
             }
-        } catch (_: Exception) {
-            // Fallback to DocumentFile if a custom provider rejects explicit projection
+        } catch (e: Exception) {
+            // Fallback to DocumentFile if custom provider rejects explicit projection query
             try {
                 val parentDoc = DocumentFile.fromTreeUri(context, parentDocumentUri)
-                    ?: return emptyList()
+                    ?: return SafListResult.Error(e)
                 parentDoc.listFiles().forEach { doc ->
                     val name = doc.name ?: return@forEach
+                    val isDir = doc.isDirectory
+                    val docLen = if (isDir) 0L else doc.length()
+                    val size = if (isDir) 0L else if (docLen >= 0L) docLen else -1L
                     results.add(
                         StorageTarget.SafTarget(
                             uri = doc.uri,
                             name = name,
-                            isDirectory = doc.isDirectory,
-                            size = if (doc.isDirectory) 0L else doc.length().coerceAtLeast(0L),
+                            isDirectory = isDir,
+                            size = size,
                             lastModified = doc.lastModified().coerceAtLeast(0L),
                             treeUri = treeUri
                         )
                     )
                 }
-            } catch (_: Exception) {
-                return emptyList()
+                return SafListResult.Success(results, false)
+            } catch (fallbackEx: Exception) {
+                return SafListResult.Error(fallbackEx)
             }
         }
-        return results
+    }
+
+    fun listChildren(
+        context: Context,
+        treeUri: Uri,
+        parentDocumentUri: Uri
+    ): List<StorageTarget.SafTarget> {
+        return when (val res = listChildrenDetailed(context, treeUri, parentDocumentUri)) {
+            is SafListResult.Success -> res.children
+            is SafListResult.Error -> emptyList()
+        }
     }
 
     fun calculateTotalSize(
@@ -170,8 +204,8 @@ object SafHelper {
             if (target.isDirectory) {
                 val children = listChildren(context, target.treeUri, target.uri)
                 total += calculateTotalSize(context, children, visited)
-            } else {
-                total += target.size.coerceAtLeast(0L)
+            } else if (target.size > 0L) {
+                total += target.size
             }
         }
         return total

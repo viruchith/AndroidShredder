@@ -25,9 +25,9 @@ object AppUpdateManager {
      */
     suspend fun checkLatestRelease(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
         val currentVersion = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.0"
         } catch (_: Exception) {
-            "1.7.0"
+            "1.8.0"
         }
 
         try {
@@ -94,15 +94,18 @@ object AppUpdateManager {
     }
 
     /**
-     * Compares semantic versions (e.g., "1.6.2" vs "v1.7.0").
+     * Compares semantic versions following SemVer 2.0 precedence rules (e.g., "1.7.0-rc.1" vs "v1.7.0").
      * Returns true if latestTag is strictly newer than currentVersion.
      */
     fun isNewerVersion(currentVersion: String, latestTag: String): Boolean {
         val cClean = currentVersion.trim().lowercase(Locale.ROOT).removePrefix("v")
         val lClean = latestTag.trim().lowercase(Locale.ROOT).removePrefix("v")
 
-        val cParts = parseVersionParts(cClean)
-        val lParts = parseVersionParts(lClean)
+        val cSplit = cClean.split("-", limit = 2)
+        val lSplit = lClean.split("-", limit = 2)
+
+        val cParts = parseVersionParts(cSplit[0])
+        val lParts = parseVersionParts(lSplit[0])
 
         val maxLen = maxOf(cParts.size, lParts.size)
         for (i in 0 until maxLen) {
@@ -111,11 +114,23 @@ object AppUpdateManager {
             if (l > c) return true
             if (l < c) return false
         }
+
+        val cPre = cSplit.getOrNull(1)
+        val lPre = lSplit.getOrNull(1)
+
+        // SemVer precedence rule: A version with a pre-release tag has lower precedence than a release without one.
+        if (cPre != null && lPre == null) return true // latest is full release, current is pre-release
+        if (cPre == null && lPre != null) return false // latest is pre-release, current is full release
+
+        if (cPre != null && lPre != null) {
+            return lPre > cPre
+        }
+
         return false
     }
 
     private fun parseVersionParts(versionStr: String): List<Int> {
-        val sanitized = versionStr.split("-", "+")[0] // Strip build metadata
+        val sanitized = versionStr.split("+")[0] // Strip build metadata
         return sanitized.split(".")
             .mapNotNull { part ->
                 val numStr = part.takeWhile { it.isDigit() }

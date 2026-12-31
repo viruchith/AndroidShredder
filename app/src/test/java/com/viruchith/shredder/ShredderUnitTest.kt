@@ -626,4 +626,31 @@ class ShredderUnitTest {
         assertTrue(AppUpdateManager.isNewerVersion("1.6.2-beta1", "1.7.0"))
         assertFalse(AppUpdateManager.isNewerVersion("v1.6.2", "v1.6.2"))
     }
+
+    @Test
+    fun testSemVerComparison_prereleaseVsRelease_handledCorrectly() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.7.0-rc.1", "1.7.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.7.0", "1.7.0-rc.1"))
+    }
+
+    @Test
+    fun testShredFiles_failedOverwrite_doesNotDeleteFileEvenIfDeleteModeEnabled() {
+        val root = tempFolder.newFolder("readonly_delete_test")
+        val original = ByteArray(64) { 'R'.code.toByte() }
+        val readOnlyFile = File(root, "readonly_delete.txt").apply {
+            writeBytes(original)
+            setReadOnly()
+        }
+        try {
+            val latch = CountDownLatch(1)
+            ShredderEngine.shredFiles(listOf(readOnlyFile), deleteAfterShred = true) {
+                latch.countDown()
+            }
+            assertTrue("Timed out waiting for shred", latch.await(20, TimeUnit.SECONDS))
+
+            assertTrue("File must NOT be deleted when overwrite fails, even if deleteAfterShred is true", readOnlyFile.exists())
+        } finally {
+            readOnlyFile.setWritable(true)
+        }
+    }
 }

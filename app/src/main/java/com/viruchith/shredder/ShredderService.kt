@@ -6,17 +6,22 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.IntentCompat
 import com.viruchith.shredder.storage.SafHelper
 import com.viruchith.shredder.storage.StorageTarget
+import com.viruchith.shredder.storage.StorageTargetRepository
 import com.viruchith.shredder.storage.StorageVolumeMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,155 +67,203 @@ class ShredderService : Service() {
             return START_NOT_STICKY
         }
 
-        val parcelableTargets = intent?.let {
-            IntentCompat.getParcelableArrayListExtra(it, EXTRA_TARGETS, StorageTarget::class.java)
-        }
-        @Suppress("DEPRECATION")
-        val legacyFiles = if (parcelableTargets.isNullOrEmpty()) {
-            (intent?.getSerializableExtra("files") as? ArrayList<*>)
-                ?.filterIsInstance<File>()
-                ?.map { StorageTarget.FileTarget(it) }
-        } else {
-            null
-        }
-        val targets = (parcelableTargets ?: legacyFiles).orEmpty().filter { target ->
-            when (target) {
-                is StorageTarget.FileTarget -> target.file.exists()
-                is StorageTarget.SafTarget -> SafHelper.exists(this, target.uri)
-            }
-        }
+        // Immediately start foreground to satisfy Android OS 5-second requirement (Finding 12)
+        val initialNotification = createNotification("Preparing operation...")
+        startForeground(NOTIFICATION_ID, initialNotification)
+        acquireWakeLock("active_operation")
 
+        val sessionId = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID)
         val fullWipe = intent?.getBooleanExtra("fullWipe", false) ?: false
         val deleteAfterShred = intent?.getBooleanExtra(
             EXTRA_DELETE_AFTER_SHRED,
             ShredderEngine.deleteAfterShred
         ) ?: ShredderEngine.deleteAfterShred
         val mode = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_MODE)
-        val sessionId = intent?.getStringExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID)
 
-        // Promoting the service to Foreground immediately to satisfy OS requirements.
-        val notificationText = when {
-            fullWipe -> "Executing full wipe..."
-            targets.isNotEmpty() && !deleteAfterShred -> "Shredding files in place..."
-            else -> "Starting shredding session..."
-        }
-        val notification = createNotification(notificationText)
-        startForeground(NOTIFICATION_ID, notification)
-        acquireWakeLock("active_operation")
-
-        if (mode == FreeSpaceWipeContract.MODE_FREE_SPACE_WIPE_ONLY) {
-            if (fullWipe) {
-                updateNotification(createNotification("Rejected invalid request: Free Space Wipe cannot factory reset."))
-                releaseWakeLock()
-                stopSelf()
-                return START_NOT_STICKY
-            }
-
-            val wipeSessionId = sessionId ?: ShredderEngine.newSessionId()
-            val targetLabel = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_VOLUME_LABEL)
-            val targetTreeUriStr = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_TREE_URI)
-            val targetDirPath = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_DIR_PATH)
-
-            startForeground(
-                NOTIFICATION_ID,
-                createFreeSpaceNotification(
-                    title = targetLabel?.let { "Free Space Wipe ($it)" } ?: "Free Space Wipe in progress",
-                    text = null,
-                    sessionId = wipeSessionId,
-                    includeCancelAction = true
-                )
-            )
-
-            observeFreeSpaceProgress(wipeSessionId, targetLabel)
-
-            val onWipeComplete: (FreeSpaceWipeResult) -> Unit = { result ->
-                freeSpaceNotificationJob?.cancel()
-                when (result) {
-                    is FreeSpaceWipeResult.Completed -> {
-                        updateNotification(
-                            createFreeSpaceNotification(
-                                "Free Space Wipe completed",
-                                result,
-                                wipeSessionId,
-                                false
-                            )
-                        )
-                    }
-
-                    is FreeSpaceWipeResult.Cancelled -> {
-                        updateNotification(
-                            createFreeSpaceNotification(
-                                "Free Space Wipe cancelled",
-                                result,
-                                wipeSessionId,
-                                false
-                            )
-                        )
-                    }
-
-                    is FreeSpaceWipeResult.Failed -> {
-                        updateNotification(
-                            createFreeSpaceNotification(
-                                "Free Space Wipe failed",
-                                result,
-                                wipeSessionId,
-                                false
-                            )
-                        )
-                    }
+        // Finding 12: Move target parsing and background operations off main thread
+        serviceScope.launch(Dispatchers.IO) {
+            if (mode == FreeSpaceWipeContract.MODE_FREE_SPACE_WIPE_ONLY) {
+                if (fullWipe) {
+                    updateNotification(createNotification("Rejected invalid request: Free Space Wipe cannot factory reset."))
+                    releaseWakeLock()
+                    stopSelf()
+                    return@launch
                 }
-                StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
-                releaseWakeLock()
-                stopSelf()
-            }
 
-            if (!targetTreeUriStr.isNullOrBlank()) {
-                val treeUri = Uri.parse(targetTreeUriStr)
-                ShredderEngine.wipeFreeSpaceSafelySaf(
-                    context = applicationContext,
-                    treeUri = treeUri,
-                    sessionId = wipeSessionId,
-                    onComplete = onWipeComplete
-                )
-            } else {
-                val wipeBaseDir = if (!targetDirPath.isNullOrBlank()) {
-                    File(targetDirPath)
-                } else {
-                    externalCacheDir ?: File(
-                        Environment.getExternalStorageDirectory(),
-                        "Android/data/$packageName/cache"
+                val wipeSessionId = sessionId ?: ShredderEngine.newSessionId()
+                val targetLabel = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_VOLUME_LABEL)
+                val targetTreeUriStr = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_TREE_URI)
+                val targetDirPath = intent.getStringExtra(FreeSpaceWipeContract.EXTRA_TARGET_DIR_PATH)
+
+                updateNotification(
+                    createFreeSpaceNotification(
+                        title = targetLabel?.let { "Free Space Wipe ($it)" } ?: "Free Space Wipe in progress",
+                        text = null,
+                        sessionId = wipeSessionId,
+                        includeCancelAction = true
                     )
-                }
-                ShredderEngine.wipeFreeSpaceSafely(wipeBaseDir, wipeSessionId, onWipeComplete)
-            }
-            return START_NOT_STICKY
-        }
+                )
 
-        if (fullWipe) {
-            Thread {
-                ShredderEngine.wipeFreeSpace(Environment.getExternalStorageDirectory())
+                observeFreeSpaceProgress(wipeSessionId, targetLabel)
+
+                val onWipeComplete: (FreeSpaceWipeResult) -> Unit = { result ->
+                    freeSpaceNotificationJob?.cancel()
+                    val toastMsg = when (result) {
+                        is FreeSpaceWipeResult.Completed -> "Free Space Wipe completed!"
+                        is FreeSpaceWipeResult.Cancelled -> "Free Space Wipe cancelled."
+                        is FreeSpaceWipeResult.Failed -> "Free Space Wipe failed: ${result.errorMessage}"
+                    }
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(applicationContext, toastMsg, Toast.LENGTH_SHORT).show()
+                    }
+                    when (result) {
+                        is FreeSpaceWipeResult.Completed -> {
+                            updateNotification(
+                                createFreeSpaceNotification(
+                                    "Free Space Wipe completed",
+                                    result,
+                                    wipeSessionId,
+                                    false
+                                )
+                            )
+                        }
+
+                        is FreeSpaceWipeResult.Cancelled -> {
+                            updateNotification(
+                                createFreeSpaceNotification(
+                                    "Free Space Wipe cancelled",
+                                    result,
+                                    wipeSessionId,
+                                    false
+                                )
+                            )
+                        }
+
+                        is FreeSpaceWipeResult.Failed -> {
+                            updateNotification(
+                                createFreeSpaceNotification(
+                                    "Free Space Wipe failed",
+                                    result,
+                                    wipeSessionId,
+                                    false
+                                )
+                            )
+                        }
+                    }
+                    StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
+                    releaseWakeLock()
+                    stopSelf()
+                }
+
+                if (!targetTreeUriStr.isNullOrBlank()) {
+                    val treeUri = Uri.parse(targetTreeUriStr)
+                    ShredderEngine.wipeFreeSpaceSafelySaf(
+                        context = applicationContext,
+                        treeUri = treeUri,
+                        sessionId = wipeSessionId,
+                        onComplete = onWipeComplete
+                    )
+                } else {
+                    val wipeBaseDir = if (!targetDirPath.isNullOrBlank()) {
+                        File(targetDirPath)
+                    } else {
+                        externalCacheDir ?: File(
+                            Environment.getExternalStorageDirectory(),
+                            "Android/data/$packageName/cache"
+                        )
+                    }
+                    ShredderEngine.wipeFreeSpaceSafely(wipeBaseDir, wipeSessionId, onWipeComplete)
+                }
+                return@launch
+            }
+
+            if (fullWipe) {
+                // Finding 8: Verify Device Admin eligibility BEFORE executing free space fill
                 val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                val adminComponent = ComponentName(applicationContext, ShredderDeviceAdminReceiver::class.java)
+                if (!dpm.isAdminActive(adminComponent)) {
+                    updateNotification(createNotification("Failed: Device Admin not enabled."))
+                    releaseWakeLock()
+                    stopSelf()
+                    return@launch
+                }
+
+                updateNotification(createNotification("Executing full wipe..."))
+                ShredderEngine.wipeFreeSpace(Environment.getExternalStorageDirectory())
                 try {
                     dpm.wipeData(0)
-                } catch (_: SecurityException) {
-                    updateNotification(createNotification("Failed: Device Admin not enabled."))
+                } catch (e: Exception) {
+                    // Finding 8: Catch IllegalStateException and SecurityException
+                    updateNotification(createNotification("Failed: ${e.message ?: "Device reset unavailable"}"))
                 }
                 releaseWakeLock()
                 stopSelf()
-            }.start()
-        } else if (targets.isNotEmpty()) {
-            ShredderEngine.shredTargets(
-                context = applicationContext,
-                targets = targets,
-                deleteAfterShred = deleteAfterShred
-            ) {
-                StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
+                return@launch
+            }
+
+            // Finding 16: Check in-memory repository first using sessionId
+            val repoTargets = sessionId?.let { StorageTargetRepository.removeTargets(it) }
+            val parcelableTargets = if (repoTargets.isNullOrEmpty()) {
+                intent?.let {
+                    IntentCompat.getParcelableArrayListExtra(it, EXTRA_TARGETS, StorageTarget::class.java)
+                }
+            } else {
+                repoTargets
+            }
+            @Suppress("DEPRECATION")
+            val legacyFiles = if (parcelableTargets.isNullOrEmpty()) {
+                (intent?.getSerializableExtra("files") as? ArrayList<*>)
+                    ?.filterIsInstance<File>()
+                    ?.map { StorageTarget.FileTarget(it) }
+            } else {
+                null
+            }
+            val rawTargets = (parcelableTargets ?: legacyFiles).orEmpty()
+            val targets = rawTargets.filter { target ->
+                when (target) {
+                    is StorageTarget.FileTarget -> target.file.exists()
+                    is StorageTarget.SafTarget -> SafHelper.exists(applicationContext, target.uri)
+                }
+            }
+
+            if (targets.isNotEmpty()) {
+                val notificationText = if (!deleteAfterShred) "Shredding files in place..." else "Shredding & deleting files..."
+                updateNotification(createNotification(notificationText))
+                ShredderEngine.shredTargets(
+                    context = applicationContext,
+                    targets = targets,
+                    deleteAfterShred = deleteAfterShred
+                ) { result ->
+                    val toastText = when {
+                        result.failureCount > 0 && result.successCount == 0 ->
+                            "Shredding failed for all ${result.failureCount} items."
+                        result.failureCount > 0 ->
+                            "Shredding completed with errors: ${result.successCount} succeeded, ${result.failureCount} failed."
+                        result.successCount > 0 ->
+                            "Shredding job completed successfully! (${result.successCount} items)"
+                        else ->
+                            "Shredding job completed."
+                    }
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(applicationContext, toastText, Toast.LENGTH_LONG).show()
+                    }
+                    val notificationText = when {
+                        result.failureCount > 0 && result.successCount == 0 ->
+                            "Failed: ${result.failureCount} items failed to shred."
+                        result.failureCount > 0 ->
+                            "Completed with errors: ${result.successCount} succeeded, ${result.failureCount} failed."
+                        else ->
+                            "Shredding completed successfully (${result.successCount} items)."
+                    }
+                    updateNotification(createNotification(notificationText))
+                    StorageVolumeMonitor.getInstance(applicationContext).refreshVolumes()
+                    releaseWakeLock()
+                    stopSelf()
+                }
+            } else {
                 releaseWakeLock()
                 stopSelf()
             }
-        } else {
-            releaseWakeLock()
-            stopSelf()
         }
 
         return START_NOT_STICKY

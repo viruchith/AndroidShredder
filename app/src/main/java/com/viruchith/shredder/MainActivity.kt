@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
+import com.viruchith.shredder.storage.StorageTargetRepository
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -1127,7 +1128,7 @@ class MainActivity : FragmentActivity() {
 
         if (showConfirmDialog) {
             var summary by remember { mutableStateOf<Pair<Int, Long>?>(null) }
-            val snapshot = remember(showConfirmDialog) { selectedTargets.toList() }
+            val snapshot = remember(showConfirmDialog) { deduplicateTargets(selectedTargets) }
 
             LaunchedEffect(snapshot) {
                 summary = withContext(Dispatchers.IO) {
@@ -1177,11 +1178,10 @@ class MainActivity : FragmentActivity() {
                         enabled = summary != null,
                         onClick = {
                             showConfirmDialog = false
+                            val sessionId = ShredderEngine.newSessionId()
+                            StorageTargetRepository.putTargets(sessionId, snapshot)
                             val intent = Intent(context, ShredderService::class.java).apply {
-                                putParcelableArrayListExtra(
-                                    ShredderService.EXTRA_TARGETS,
-                                    ArrayList(selectedTargets)
-                                )
+                                putExtra(FreeSpaceWipeContract.EXTRA_SESSION_ID, sessionId)
                                 putExtra(
                                     ShredderService.EXTRA_DELETE_AFTER_SHRED,
                                     deleteAfterShred
@@ -1201,6 +1201,43 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+    }
+
+    private fun deduplicateTargets(targets: List<StorageTarget>): List<StorageTarget> {
+        val fileTargets = targets.filterIsInstance<StorageTarget.FileTarget>()
+        val safTargets = targets.filterIsInstance<StorageTarget.SafTarget>()
+
+        val sortedFiles = fileTargets.sortedBy { it.file.canonicalPath.length }
+        val deduplicatedFiles = mutableListOf<StorageTarget.FileTarget>()
+        val fileDirs = mutableListOf<String>()
+
+        sortedFiles.forEach { target ->
+            val canon = try { target.file.canonicalPath } catch (_: Exception) { target.file.absolutePath }
+            val isChild = fileDirs.any { dir -> canon == dir || canon.startsWith(dir + File.separator) }
+            if (!isChild) {
+                deduplicatedFiles.add(target)
+                if (target.isDirectory) {
+                    fileDirs.add(canon)
+                }
+            }
+        }
+
+        val sortedSaf = safTargets.sortedBy { it.uri.toString().length }
+        val deduplicatedSaf = mutableListOf<StorageTarget.SafTarget>()
+        val safDirUris = mutableListOf<String>()
+
+        sortedSaf.forEach { target ->
+            val uriStr = target.uri.toString()
+            val isChild = safDirUris.any { dirUri -> uriStr == dirUri || uriStr.startsWith("$dirUri/") }
+            if (!isChild) {
+                deduplicatedSaf.add(target)
+                if (target.isDirectory) {
+                    safDirUris.add(uriStr)
+                }
+            }
+        }
+
+        return deduplicatedFiles + deduplicatedSaf
     }
 
     @Composable
@@ -1651,9 +1688,9 @@ class MainActivity : FragmentActivity() {
         val context = LocalContext.current
         val appVersion = remember(context) {
             try {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0"
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.0"
             } catch (_: Exception) {
-                "1.7.0"
+                "1.8.0"
             }
         }
         val scrollState = rememberScrollState()
